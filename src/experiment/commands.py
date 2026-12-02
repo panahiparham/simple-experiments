@@ -27,7 +27,7 @@ from experiment.plan import (
     plan_experiment,
 )
 from experiment.results import (
-    _CLUSTER_MIRROR,
+    _mirrored_clusters,
     _mirrored_runs,
     _parts_dir,
     clear_results,
@@ -230,8 +230,9 @@ def _delete_targets(
 def _delete(experiment: Experiment, cluster: _Cluster, argv: list[str]) -> None:
     """Delete stored runs, targeted by component+seed or given directly by id.
 
-    Runs mirrored from the cluster are deleted there too, or the next sync would
-    bring them back. A sync first finds the runs it has finished since the last.
+    Runs mirrored from a cluster are deleted there too, or the next sync would
+    bring them back. A sync of each first finds the runs it has finished since
+    the last.
     """
     parser = argparse.ArgumentParser(prog="run.py delete")
     parser.add_argument("--component", default=None)
@@ -241,7 +242,7 @@ def _delete(experiment: Experiment, cluster: _Cluster, argv: list[str]) -> None:
     _add_override_flag(parser)
     args = parser.parse_args(argv)
 
-    mirrored = (experiment.results_dir / _CLUSTER_MIRROR).is_dir()
+    mirrored = _mirrored_clusters(experiment)
     if mirrored and args.yes and slurm.is_queued(
         label=experiment.name, config_path=cluster.config
     ):
@@ -249,8 +250,8 @@ def _delete(experiment: Experiment, cluster: _Cluster, argv: list[str]) -> None:
             f"[{experiment.name}] jobs are still queued on the cluster and could "
             "store these runs again; delete once they finish"
         )
-    if mirrored:
-        slurm.fetch(experiment, config_path=cluster.config, cluster=cluster.name)
+    for name in mirrored:
+        slurm.fetch(experiment, config_path=cluster.config, cluster=name)
 
     component, targets = _delete_targets(experiment, args)
 
@@ -264,13 +265,14 @@ def _delete(experiment: Experiment, cluster: _Cluster, argv: list[str]) -> None:
         print(f"{label} {len(targets)} run(s); pass --yes to delete")
         return
 
-    on_cluster = sorted(set(targets) & _mirrored_runs(experiment, component))
-    if on_cluster:
+    for name in mirrored:
+        on_cluster = sorted(set(targets) & _mirrored_runs(experiment, component, name))
+        if not on_cluster:
+            continue
         removed = slurm.delete_runs(
-            experiment, component, on_cluster,
-            config_path=cluster.config, cluster=cluster.name,
+            experiment, component, on_cluster, config_path=cluster.config, cluster=name
         )
-        print(f"{label} deleted {removed} run(s) on the cluster")
+        print(f"{label} deleted {removed} run(s) on {name}")
     removed = delete_runs(experiment, component, targets)
     print(f"{label} deleted {removed} run(s)")
 

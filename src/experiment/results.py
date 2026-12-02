@@ -138,10 +138,16 @@ def _upgraded(paths: list[Path]) -> list[Path]:
     return paths
 
 
+def _mirrored_clusters(experiment: Experiment) -> list[str]:
+    """The clusters whose results are mirrored here."""
+    clusters = experiment.results_dir / _CLUSTER_MIRROR
+    return sorted(p.name for p in clusters.glob("*") if p.is_dir())
+
+
 def _mirrored_paths(experiment: Experiment, component: str) -> list[Path]:
     """Every database of a component mirrored from another machine."""
     clusters = experiment.results_dir / _CLUSTER_MIRROR
-    named = sorted(p for p in clusters.glob("*") if p.is_dir())
+    named = [clusters / name for name in _mirrored_clusters(experiment)]
     roots = [*named, experiment.results_dir / _LOCAL_MIRROR]
     return [p for root in roots for p in _databases_in(root, experiment, component)]
 
@@ -577,11 +583,12 @@ def delete_runs(experiment: Experiment, component: str, run_ids: Sequence[str]) 
     return len(removed)
 
 
-def _mirrored_runs(experiment: Experiment, component: str) -> set[str]:
-    """The runs of a component that another machine stored, as mirrored here."""
+def _mirrored_runs(experiment: Experiment, component: str, cluster: str) -> set[str]:
+    """The runs of a component that a cluster stored, as mirrored here."""
+    root = experiment.results_dir / _CLUSTER_MIRROR / cluster
     return {
         run
-        for path in _mirrored_paths(experiment, component)
+        for path in _databases_in(root, experiment, component)
         for (run,) in _query_ro(path, "SELECT run_id FROM runs")
     }
 

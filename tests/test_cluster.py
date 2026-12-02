@@ -1071,6 +1071,28 @@ def test_deleting_a_mirrored_run_deletes_it_on_the_cluster(
     assert completed(experiment_at(local))["a"] == {"r1"}
 
 
+def test_deleting_a_mirrored_run_deletes_it_on_every_cluster_holding_it(
+    remote_results, repo, squeue, tmp_path
+):
+    fir = tmp_path / "fir" / "results" / "toy"
+    config = repo / slurm.DEFAULT_CONFIG_PATH
+    config.write_text(
+        f'default = "cedar"\n{config.read_text()}'
+        f'[clusters.fir]\nroot = "{tmp_path / "fir"}"\n'
+    )
+    store(remote_results / "a.db", "r0", "r1")
+    store(fir / "a.db", "r0", "r2")
+    local = tmp_path / "local"
+    slurm.fetch(experiment_at(local))
+    slurm.fetch(experiment_at(local), cluster="fir")
+    squeue(queued=False)
+
+    delete(local, "--component", "a", "--run-id", "r0", "--yes")
+
+    assert completed(experiment_at(remote_results))["a"] == {"r1"}
+    assert completed(experiment_at(fir))["a"] == {"r2"}
+
+
 def test_deleting_reaches_runs_finished_since_the_last_sync(
     remote_results, squeue, tmp_path
 ):
