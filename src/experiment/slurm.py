@@ -552,6 +552,7 @@ def dispatch(  # noqa: PLR0913
     mode: str,
     argv: list[str],
     config_path: str | Path | None = None,
+    cluster: str | None = None,
     dry_run: bool = False,
     wip: bool = False,
 ) -> None:
@@ -567,6 +568,7 @@ def dispatch(  # noqa: PLR0913
         mode: Either ``sweep`` or ``single``.
         argv: Arguments passed through to the remote ``run.py``.
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The cluster to use, defaulting to the config's default.
         dry_run: Build and report the jobs without submitting them.
         wip: Run the working tree as it stands, uncommitted and untracked files
             included, instead of requiring it to be clean.
@@ -576,7 +578,7 @@ def dispatch(  # noqa: PLR0913
             missing ``--num-workers``.
     """
     label = experiment.name
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     if mode not in ("sweep", "single"):
         raise SystemExit(f"[{label}] mode {mode!r} cannot be dispatched to the cluster")
 
@@ -689,7 +691,9 @@ def dispatch(  # noqa: PLR0913
           f"  run.py sync     bring the results home", file=sys.stderr)
 
 
-def fetch(experiment, *, config_path: str | Path | None = None) -> None:
+def fetch(
+    experiment, *, config_path: str | Path | None = None, cluster: str | None = None
+) -> None:
     """Mirror an experiment's cluster results into ``results/cluster/``.
 
     The mirror is the cluster's copy, never written here, so each fetch makes
@@ -704,11 +708,12 @@ def fetch(experiment, *, config_path: str | Path | None = None) -> None:
     Args:
         experiment: The experiment to fetch.
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The cluster to use, defaulting to the config's default.
 
     Raises:
         SystemExit: If nothing has been dispatched yet, or rsync fails.
     """
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     remote = f"{_remote_root(cfg)}/results/{experiment.name}"
     if not _ssh(cfg, f"test -d {shlex.quote(remote)} && echo yes",
                 check=False).strip():
@@ -738,7 +743,9 @@ def fetch(experiment, *, config_path: str | Path | None = None) -> None:
         raise SystemExit(f"[{experiment.name}] no results at {remote} yet")
 
 
-def push(experiment, *, config_path: str | Path | None = None) -> None:
+def push(
+    experiment, *, config_path: str | Path | None = None, cluster: str | None = None
+) -> None:
     """Mirror the local databases into ``local/`` in the cluster's results.
 
     Each push replaces that copy, so runs deleted here leave the cluster too,
@@ -748,11 +755,12 @@ def push(experiment, *, config_path: str | Path | None = None) -> None:
     Args:
         experiment: The experiment to push.
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The cluster to use, defaulting to the config's default.
 
     Raises:
         SystemExit: If there is no local database yet, or rsync fails.
     """
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     if not any(experiment.results_dir.glob("*.db")):
         raise SystemExit(
             f"[{experiment.name}] no local database in {experiment.results_dir}"
@@ -775,6 +783,7 @@ def delete_runs(
     run_ids: Sequence[str],
     *,
     config_path: str | Path | None = None,
+    cluster: str | None = None,
 ) -> int:
     """Remove stored runs from every database in the cluster's results.
 
@@ -786,13 +795,14 @@ def delete_runs(
         component: The component whose table to delete from.
         run_ids: The run ids to remove.
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The cluster to use, defaulting to the config's default.
 
     Returns:
         The number of distinct runs actually deleted.
     """
     if not run_ids:
         return 0
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     remote = f"{_remote_root(cfg)}/results/{experiment.name}"
     out = _ssh_script(
         cfg, _remote_dir() / "delete_runs.sh", remote, component, *run_ids
@@ -800,7 +810,9 @@ def delete_runs(
     return int(_field(out, "REMOVED") or 0)
 
 
-def wipe(*, label: str, config_path: str | Path | None = None) -> None:
+def wipe(
+    *, label: str, config_path: str | Path | None = None, cluster: str | None = None
+) -> None:
     """Remove an experiment's shared results dir on the cluster.
 
     Every commit's snapshot symlinks its ``results/`` to this one shared
@@ -812,8 +824,9 @@ def wipe(*, label: str, config_path: str | Path | None = None) -> None:
         label: The experiment name.
         config_path: The ``cluster.toml`` to read, defaulting to the repo
             root's.
+        cluster: The cluster to use, defaulting to the config's default.
     """
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     remote_results = f"{_remote_root(cfg)}/results/{label}"
     if not _ssh(cfg, f"test -d {shlex.quote(remote_results)} && echo yes",
                 check=False).strip():
@@ -855,15 +868,19 @@ def is_queued(*, label: str, config_path: str | Path | None = None) -> bool:
 
 
 def report_resources(
-    experiment: Experiment, *, config_path: str | Path | None = None
+    experiment: Experiment,
+    *,
+    config_path: str | Path | None = None,
+    cluster: str | None = None,
 ) -> None:
     """Report what this experiment's jobs would request, without the cluster.
 
     Args:
         experiment: The experiment to report on.
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The cluster to use, defaulting to the config's default.
     """
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     resources = resources_for(cfg, experiment)
     mps = ", mps" if _uses_mps(resources) else ""
     flags = " ".join(_sbatch_flags(cfg, resources))
@@ -937,7 +954,9 @@ def logs(
     print(matches[0].read_text(), end="")
 
 
-def setup(*, config_path: str | Path | None = None) -> None:
+def setup(
+    *, config_path: str | Path | None = None, cluster: str | None = None
+) -> None:
     """Provision the cluster: bare repo, uv, and both shared venvs.
 
     Safe to re-run, and worth re-running after a scratch purge. Building the
@@ -946,11 +965,12 @@ def setup(*, config_path: str | Path | None = None) -> None:
 
     Args:
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The cluster to use, defaulting to the config's default.
 
     Raises:
         SystemExit: If the working tree is dirty.
     """
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     sha = _require_clean_tree()
     print(f"setting up {cfg.host} at {cfg.root}", file=sys.stderr)
 
