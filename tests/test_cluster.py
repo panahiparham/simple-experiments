@@ -398,6 +398,15 @@ def test_a_rejected_key_says_to_open_the_connection_by_hand(tmp_path):
         slurm._check_auth(cfg, "cedar: Permission denied (publickey)")
 
 
+def test_a_refusal_names_the_configured_user(tmp_path):
+    cfg = slurm.load_config(
+        write_config(tmp_path, '[clusters.a]\nhost = "cedar"\nuser = "alice"\n')
+    )
+
+    with pytest.raises(SystemExit, match="ssh alice@cedar true"):
+        slurm._check_auth(cfg, "cedar: Permission denied (publickey)")
+
+
 def test_an_error_that_is_not_an_ssh_refusal_is_left_alone(tmp_path):
     cfg = slurm.load_config(write_config(tmp_path, '[clusters.a]\nhost = "cedar"\n'))
 
