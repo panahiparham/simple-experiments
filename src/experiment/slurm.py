@@ -356,7 +356,7 @@ def _snapshot_worktree() -> str:
 
 
 def _remote_name(cfg: ClusterConfig) -> str:
-    return f"cluster-{cfg.host}"
+    return f"cluster-{cfg.name}"
 
 
 def _set_remote(cfg: ClusterConfig, bare: str) -> None:
