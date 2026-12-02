@@ -683,6 +683,8 @@ def run(
     """
     argv = sys.argv[1:] if argv is None else list(argv)
     argv, cluster = _split_cluster_flags(argv)
+    if cluster.name is None:
+        cluster = dataclasses.replace(cluster, name=experiment.cluster)
     if not argv or argv[0] not in MODES:
         given = argv[0] if argv else "<none>"
         raise SystemExit(
