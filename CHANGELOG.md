@@ -7,6 +7,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+### Added
+
+- `cluster.toml` can describe several clusters, each with its own host, root,
+  account and optional `user` and `[slurm]` overrides (#31).
+- `--cluster <name>` and `Experiment.cluster` pick the cluster a dispatch,
+  sync or resource report uses (#31).
+
+### Changed
+
+- **Breaking:** `[cluster]` is replaced by `[clusters.<name>]` tables and a
+  top-level `default` (#31).
+- **Breaking:** Each cluster's results are mirrored into
+  `results/<experiment>/cluster/<name>/`; mirrors in `cluster/` must be moved
+  there (#31).
+- **Breaking:** Dispatch records its cluster, and `queue` and `logs` reach
+  that cluster; earlier dispatch state needs a `"cluster"` entry (#31).
+- `run.py delete` deletes mirrored runs on every cluster holding them (#31).
+
 ## [0.2.1] - 2026-11-08
 
 ### Fixed
