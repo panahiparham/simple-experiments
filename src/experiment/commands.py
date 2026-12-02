@@ -250,7 +250,7 @@ def _delete(experiment: Experiment, cluster: _Cluster, argv: list[str]) -> None:
             "store these runs again; delete once they finish"
         )
     if mirrored:
-        slurm.fetch(experiment, config_path=cluster.config)
+        slurm.fetch(experiment, config_path=cluster.config, cluster=cluster.name)
 
     component, targets = _delete_targets(experiment, args)
 
@@ -267,7 +267,8 @@ def _delete(experiment: Experiment, cluster: _Cluster, argv: list[str]) -> None:
     on_cluster = sorted(set(targets) & _mirrored_runs(experiment, component))
     if on_cluster:
         removed = slurm.delete_runs(
-            experiment, component, on_cluster, config_path=cluster.config
+            experiment, component, on_cluster,
+            config_path=cluster.config, cluster=cluster.name,
         )
         print(f"{label} deleted {removed} run(s) on the cluster")
     removed = delete_runs(experiment, component, targets)
@@ -539,7 +540,9 @@ def _status(experiment: Experiment, cluster: _Cluster, argv: list[str]) -> None:
     print(summary)
 
     if cluster.enabled:
-        slurm.report_resources(experiment, config_path=cluster.config)
+        slurm.report_resources(
+            experiment, config_path=cluster.config, cluster=cluster.name
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -550,6 +553,7 @@ class _Cluster:
     dry_run: bool = False
     config: str | None = None
     wip: bool = False
+    name: str | None = None
 
 
 def _split_cluster_flags(argv: list[str]) -> tuple[list[str], _Cluster]:
@@ -559,11 +563,13 @@ def _split_cluster_flags(argv: list[str]) -> tuple[list[str], _Cluster]:
     can never be consumed, reordered or prefix-abbreviated on their way through.
 
     Raises:
-        SystemExit: If ``--slurm-config`` is given without a path.
+        SystemExit: If ``--slurm-config`` or ``--cluster`` is given without a
+            value.
     """
     rest: list[str] = []
     enabled = dry_run = wip = False
     config: str | None = None
+    name: str | None = None
     index = 0
     while index < len(argv):
         argument = argv[index]
@@ -580,10 +586,19 @@ def _split_cluster_flags(argv: list[str]) -> tuple[list[str], _Cluster]:
             config = argv[index]
         elif argument.startswith("--slurm-config="):
             config = argument.split("=", 1)[1]
+        elif argument == "--cluster":
+            index += 1
+            if index >= len(argv):
+                raise SystemExit("--cluster needs a name")
+            name = argv[index]
+        elif argument.startswith("--cluster="):
+            name = argument.split("=", 1)[1]
         else:
             rest.append(argument)
         index += 1
-    return rest, _Cluster(enabled=enabled, dry_run=dry_run, config=config, wip=wip)
+    return rest, _Cluster(
+        enabled=enabled, dry_run=dry_run, config=config, wip=wip, name=name
+    )
 
 
 def _require_wip_dispatch(
@@ -607,11 +622,11 @@ def _sync(experiment: Experiment, cluster: _Cluster, argv: list[str]) -> None:
     args = parser.parse_args(argv)
 
     if args.push:
-        slurm.push(experiment, config_path=cluster.config)
+        slurm.push(experiment, config_path=cluster.config, cluster=cluster.name)
         print(f"[{experiment.name}] pushed local results to the cluster")
         return
 
-    slurm.fetch(experiment, config_path=cluster.config)
+    slurm.fetch(experiment, config_path=cluster.config, cluster=cluster.name)
     print(f"[{experiment.name}] mirrored the cluster's results")
 
 
@@ -635,6 +650,7 @@ def _dispatch(
         mode=mode,
         argv=argv,
         config_path=cluster.config,
+        cluster=cluster.name,
         dry_run=cluster.dry_run,
         wip=cluster.wip,
     )
