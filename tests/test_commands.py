@@ -408,7 +408,7 @@ def test_status_with_slurm_reports_what_a_dispatch_would_request(
     )
 
     resources = slurm_status(experiment, tmp_path, capsys, (
-        '[cluster]\naccount = "def-a"\n'
+        '[clusters.cedar]\naccount = "def-a"\n'
         '[slurm]\ntime = "1:00:00"\nmem_per_cpu = "4G"\n'
     ))
 
@@ -422,7 +422,7 @@ def test_status_with_slurm_reports_no_mps_for_a_cpu_job(
     experiment, tmp_path, capsys
 ):
     resources = slurm_status(experiment, tmp_path, capsys, (
-        '[cluster]\naccount = "def-a"\n[slurm]\nmps = true\n'
+        '[clusters.cedar]\naccount = "def-a"\n[slurm]\nmps = true\n'
     ))
 
     assert resources == "[toy] cpu venv: --account=def-a"
@@ -430,7 +430,10 @@ def test_status_with_slurm_reports_no_mps_for_a_cpu_job(
 
 def test_status_with_slurm_needs_an_account(experiment, tmp_path, capsys):
     with pytest.raises(SystemExit, match="no Slurm account"):
-        slurm_status(experiment, tmp_path, capsys, '[slurm]\ntime = "1:00:00"\n')
+        slurm_status(
+            experiment, tmp_path, capsys,
+            '[clusters.cedar]\n[slurm]\ntime = "1:00:00"\n',
+        )
 
 
 def test_status_without_slurm_reports_no_resources(experiment, capsys):

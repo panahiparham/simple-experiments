@@ -79,7 +79,7 @@ __all__ = [
 ]
 
 DEFAULT_CONFIG_PATH = "cluster.toml"
-_TABLES = frozenset({"project", "cluster", "venvs", "slurm"})
+_TABLES = frozenset({"default", "project", "clusters", "venvs", "slurm"})
 
 # A configured root may contain a literal $HOME for the cluster's shell to expand.
 # Expanding it costs an ssh round trip, so cache per (host, root) for this process.
@@ -88,8 +88,9 @@ _ROOT_CACHE: dict[tuple[str, str], str] = {}
 
 @dataclasses.dataclass(frozen=True)
 class ClusterConfig:
-    """``cluster.toml``, parsed."""
+    """One cluster of ``cluster.toml``, parsed."""
 
+    name: str
     host: str
     root: str
     account: str
@@ -128,18 +129,35 @@ def _reject_unknown(
         )
 
 
-def load_config(path: str | Path | None = None) -> ClusterConfig:
+def _cluster_name(data: dict[str, Any], name: str | None, path: Path) -> str:
+    clusters = data.get("clusters", {})
+    if name is None and len(clusters) == 1:
+        return next(iter(clusters))
+    name = name or data.get("default")
+    if name is None:
+        raise SystemExit(f"{path}: set default to one of {sorted(clusters)}")
+    if name not in clusters:
+        raise SystemExit(f"{path}: no cluster {name!r}; expected any of "
+                         f"{sorted(clusters)}")
+    return name
+
+
+def load_config(
+    path: str | Path | None = None, cluster: str | None = None
+) -> ClusterConfig:
     """Read the cluster/slurm configuration.
 
     Args:
         path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The ``[clusters.<name>]`` table to use, defaulting to
+            ``default``, or to the only cluster when there is one.
 
     Returns:
         The parsed configuration.
 
     Raises:
-        SystemExit: If no config exists at ``path``, or it has an unknown table
-            or ``[slurm]`` key.
+        SystemExit: If no config exists at ``path``, it has an unknown table
+            or ``[slurm]`` key, or the cluster cannot be resolved.
     """
     path = repo_root() / DEFAULT_CONFIG_PATH if path is None else Path(path)
     if not path.is_file():
@@ -150,12 +168,14 @@ def load_config(path: str | Path | None = None) -> ClusterConfig:
     _reject_unknown(data, _TABLES, "table(s)", path)
     slurm = data.get("slurm", {})
     _reject_unknown(slurm, SlurmResources.__optional_keys__, "[slurm] key(s)", path)
-    cluster = data.get("cluster", {})
-    root = cluster.get("root", "")
+    name = _cluster_name(data, cluster, path)
+    table = data["clusters"][name]
+    root = table.get("root", "")
     return ClusterConfig(
-        host=cluster.get("host", ""),
+        name=name,
+        host=table.get("host", ""),
         root=root,
-        account=cluster.get("account", ""),
+        account=table.get("account", ""),
         project=data.get("project", {}).get("name") or Path(root).name,
         src_dirs=data.get("project", {}).get("src_dirs", ["src"]),
         post_sync=data.get("project", {}).get("post_sync", ""),

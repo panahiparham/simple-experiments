@@ -215,7 +215,7 @@ name = "my-project"                  # the cluster's bare repo is <name>.git
 src_dirs = ["src"]                   # prepended to a job's PYTHONPATH
 post_sync = "scripts/setup_venv.sh"  # optional, run after a venv is synced
 
-[cluster]
+[clusters.my-cluster]
 host = "my-cluster"                  # an ssh alias that works non-interactively
 root = "$HOME/scratch/my-project"
 account = "my-slurm-account"

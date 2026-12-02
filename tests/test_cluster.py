@@ -37,7 +37,7 @@ def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
 def repo(tmp_path, monkeypatch) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    write_config(root, '[cluster]\nhost = "cedar"\naccount = "def-a"\n')
+    write_config(root, '[clusters.cedar]\nhost = "cedar"\naccount = "def-a"\n')
     (root / "uv.lock").write_text("version = 1\n")
     git(root, "init", "-q")
     git(root, "config", "user.email", "test@example.com")
@@ -61,7 +61,7 @@ def cluster(repo, monkeypatch):
         root = repo.parent / "cluster"
         write_config(
             repo,
-            f'[cluster]\nhost = "cedar"\nroot = "{root}"\naccount = "def-a"\n'
+            f'[clusters.cedar]\nhost = "cedar"\nroot = "{root}"\naccount = "def-a"\n'
             '\n[project]\nname = "toy"\nsrc_dirs = ["src"]\n'
             f'\n[slurm]\ntime = "0:10:00"\ncpus_per_task = 2\ngpus = {gpus}\n'
             f"mps = {str(mps).lower()}\n"
@@ -157,13 +157,13 @@ def test_a_missing_config_is_refused_naming_the_path(tmp_path):
 
 
 def test_the_project_name_falls_back_to_the_roots_basename(tmp_path):
-    path = write_config(tmp_path, '[cluster]\nroot = "/scratch/alice/myproj"\n')
+    path = write_config(tmp_path, '[clusters.cedar]\nroot = "/scratch/alice/myproj"\n')
 
     assert slurm.load_config(path).project == "myproj"
 
 
 def test_src_dirs_default_to_src(tmp_path):
-    path = write_config(tmp_path, '[cluster]\nroot = "/scratch/alice/myproj"\n')
+    path = write_config(tmp_path, '[clusters.cedar]\nroot = "/scratch/alice/myproj"\n')
 
     assert slurm.load_config(path).src_dirs == ["src"]
 
@@ -185,7 +185,7 @@ def test_a_leftover_experiments_table_is_rejected(tmp_path):
 def test_an_experiment_override_lands_on_top_of_the_defaults(tmp_path):
     path = write_config(
         tmp_path,
-        '[slurm]\ntime = "0:10:00"\ncpus_per_task = 2\n',
+        '[clusters.cedar]\n[slurm]\ntime = "0:10:00"\ncpus_per_task = 2\n',
     )
     experiment = experiment_at(tmp_path, SlurmResources(time="8:00:00"))
 
@@ -195,7 +195,7 @@ def test_an_experiment_override_lands_on_top_of_the_defaults(tmp_path):
 
 
 def test_an_experiment_with_no_overrides_gets_the_defaults(tmp_path):
-    path = write_config(tmp_path, '[slurm]\ntime = "0:10:00"\n')
+    path = write_config(tmp_path, '[clusters.cedar]\n[slurm]\ntime = "0:10:00"\n')
 
     resources = slurm.resources_for(slurm.load_config(path), experiment_at(tmp_path))
 
@@ -248,7 +248,7 @@ def test_a_full_resource_table_produces_flags_in_command_line_order():
 
 
 def test_a_job_with_no_account_anywhere_is_refused(tmp_path):
-    cfg = slurm.load_config(write_config(tmp_path, '[cluster]\nroot = "/scratch"\n'))
+    cfg = slurm.load_config(write_config(tmp_path, '[clusters.a]\nroot = "/scratch"\n'))
 
     with pytest.raises(SystemExit, match="no Slurm account set in"):
         slurm._sbatch_argv(cfg, {}, wrap="true")
@@ -256,7 +256,7 @@ def test_a_job_with_no_account_anywhere_is_refused(tmp_path):
 
 def test_a_resource_account_overrides_the_cluster_account(tmp_path):
     cfg = slurm.load_config(
-        write_config(tmp_path, '[cluster]\naccount = "def-default"\n')
+        write_config(tmp_path, '[clusters.cedar]\naccount = "def-default"\n')
     )
 
     argv = slurm._sbatch_argv(cfg, {"account": "def-other"}, wrap="true")
@@ -266,7 +266,7 @@ def test_a_resource_account_overrides_the_cluster_account(tmp_path):
 
 def test_the_wrapped_command_comes_after_every_flag(tmp_path):
     cfg = slurm.load_config(
-        write_config(tmp_path, '[cluster]\naccount = "def-default"\n')
+        write_config(tmp_path, '[clusters.cedar]\naccount = "def-default"\n')
     )
 
     argv = slurm._sbatch_argv(cfg, {"time": "1:00:00"}, "--job-name=x", wrap="true")
@@ -344,21 +344,21 @@ def test_an_ordinary_argument_is_quoted():
 
 
 def test_an_mfa_refusal_says_to_open_the_connection_by_hand(tmp_path):
-    cfg = slurm.load_config(write_config(tmp_path, '[cluster]\nhost = "cedar"\n'))
+    cfg = slurm.load_config(write_config(tmp_path, '[clusters.a]\nhost = "cedar"\n'))
 
     with pytest.raises(SystemExit, match="ssh cedar true"):
         slurm._check_auth(cfg, "cedar: Permission denied (keyboard-interactive)")
 
 
 def test_a_rejected_key_says_to_open_the_connection_by_hand(tmp_path):
-    cfg = slurm.load_config(write_config(tmp_path, '[cluster]\nhost = "cedar"\n'))
+    cfg = slurm.load_config(write_config(tmp_path, '[clusters.a]\nhost = "cedar"\n'))
 
     with pytest.raises(SystemExit, match="ssh cedar true"):
         slurm._check_auth(cfg, "cedar: Permission denied (publickey)")
 
 
 def test_an_error_that_is_not_an_ssh_refusal_is_left_alone(tmp_path):
-    cfg = slurm.load_config(write_config(tmp_path, '[cluster]\nhost = "cedar"\n'))
+    cfg = slurm.load_config(write_config(tmp_path, '[clusters.a]\nhost = "cedar"\n'))
 
     assert slurm._check_auth(cfg, "rsync: link_stat failed: No such file") is None
 
