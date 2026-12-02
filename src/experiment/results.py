@@ -11,8 +11,8 @@ filesystem it is worse, so a worker never writes a component's database
 directly. It writes its own part, and the parts are merged in at the end of a
 sweep. Reads always union the database with any parts still present, so
 results from a sweep that was interrupted before its merge are still visible and
-still count as done. Reads also take in the other machine's results, mirrored
-under ``cluster/`` locally or ``local/`` on the cluster.
+still count as done. Reads also take in the other machines' results, mirrored
+under ``cluster/<name>/`` locally or ``local/`` on a cluster.
 
     results/
         dqn.db                  # merged: one per component
@@ -20,8 +20,9 @@ under ``cluster/`` locally or ``local/`` on the cluster.
             dqn/
                 part-0.db       # transient, one per worker
                 part-1.db
-        cluster/                # read-only mirror of the cluster's results/
-            dqn.db
+        cluster/
+            vulcan/             # read-only mirror of one cluster's results/
+                dqn.db
 """
 
 from __future__ import annotations
@@ -139,7 +140,9 @@ def _upgraded(paths: list[Path]) -> list[Path]:
 
 def _mirrored_paths(experiment: Experiment, component: str) -> list[Path]:
     """Every database of a component mirrored from another machine."""
-    roots = [experiment.results_dir / m for m in (_CLUSTER_MIRROR, _LOCAL_MIRROR)]
+    clusters = experiment.results_dir / _CLUSTER_MIRROR
+    named = sorted(p for p in clusters.glob("*") if p.is_dir())
+    roots = [*named, experiment.results_dir / _LOCAL_MIRROR]
     return [p for root in roots for p in _databases_in(root, experiment, component)]
 
 

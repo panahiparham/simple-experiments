@@ -788,7 +788,7 @@ def test_fetch_mirrors_the_clusters_database(cluster, tmp_path):
 
     slurm.fetch(experiment_at(local))
 
-    assert (local / "cluster" / "toy.db").read_text() == "merged"
+    assert (local / "cluster" / "cedar" / "toy.db").read_text() == "merged"
 
 
 def test_fetch_mirrors_a_sweeps_leftover_parts(cluster, tmp_path):
@@ -799,7 +799,7 @@ def test_fetch_mirrors_a_sweeps_leftover_parts(cluster, tmp_path):
 
     slurm.fetch(experiment_at(local))
 
-    mirrored = local / "cluster" / "toy.parts" / "part-0.db"
+    mirrored = local / "cluster" / "cedar" / "toy.parts" / "part-0.db"
     assert mirrored.read_text() == "worker zero"
 
 
@@ -815,7 +815,20 @@ def test_fetching_again_drops_parts_the_cluster_has_merged(cluster, tmp_path):
     slurm.fetch(experiment_at(local))
 
     mirrored = sorted(p.relative_to(local) for p in local.rglob("*.db"))
-    assert mirrored == [Path("cluster/toy.db")]
+    assert mirrored == [Path("cluster/cedar/toy.db")]
+
+
+def test_fetch_leaves_another_clusters_mirror_alone(cluster, tmp_path):
+    remote = cluster() / "results" / "toy"
+    remote.mkdir(parents=True)
+    (remote / "toy.db").write_text("merged")
+    local = tmp_path / "local"
+    (local / "cluster" / "fir").mkdir(parents=True)
+    (local / "cluster" / "fir" / "toy.db").write_text("from fir")
+
+    slurm.fetch(experiment_at(local))
+
+    assert (local / "cluster" / "fir" / "toy.db").read_text() == "from fir"
 
 
 def test_fetch_leaves_the_local_results_alone(cluster, tmp_path):
@@ -840,7 +853,7 @@ def test_fetch_skips_the_clusters_copy_of_local_results(cluster, tmp_path):
 
     slurm.fetch(experiment_at(local))
 
-    assert not (local / "cluster" / "local").exists()
+    assert not (local / "cluster" / "cedar" / "local").exists()
 
 
 @pytest.fixture

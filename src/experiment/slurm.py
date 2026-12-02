@@ -708,7 +708,7 @@ def dispatch(  # noqa: PLR0913
 def fetch(
     experiment, *, config_path: str | Path | None = None, cluster: str | None = None
 ) -> None:
-    """Mirror an experiment's cluster results into ``results/cluster/``.
+    """Mirror an experiment's cluster results into ``results/cluster/<name>/``.
 
     The mirror is the cluster's copy, never written here, so each fetch makes
     it match the cluster again: rsync sends only what changed since the last
@@ -744,7 +744,7 @@ def fetch(
         print(f"[{experiment.name}] warning: a sweep is still in flight, these "
               f"are incomplete:\n" + leftover.rstrip(), file=sys.stderr)
 
-    mirror = experiment.results_dir / _CLUSTER_MIRROR
+    mirror = experiment.results_dir / _CLUSTER_MIRROR / cfg.name
     mirror.mkdir(parents=True, exist_ok=True)
     proc = _run([
         "rsync", "-az", "--delete", f"--exclude=/{_LOCAL_MIRROR}/",
