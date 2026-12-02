@@ -82,7 +82,7 @@ DEFAULT_CONFIG_PATH = "cluster.toml"
 _TABLES = frozenset({"default", "project", "clusters", "venvs", "slurm"})
 
 # A configured root may contain a literal $HOME for the cluster's shell to expand.
-# Expanding it costs an ssh round trip, so cache per (host, root) for this process.
+# Expanding it costs an ssh round trip, so cache per (target, root) for this process.
 _ROOT_CACHE: dict[tuple[str, str], str] = {}
 
 
@@ -92,6 +92,7 @@ class ClusterConfig:
 
     name: str
     host: str
+    user: str
     root: str
     account: str
     project: str
@@ -100,6 +101,11 @@ class ClusterConfig:
     venvs: dict[str, list[str]]
     slurm: dict[str, Any]
     path: Path
+
+    @property
+    def target(self) -> str:
+        """Where ssh, rsync and git connect: ``user@host``, or ``host``."""
+        return f"{self.user}@{self.host}" if self.user else self.host
 
 
 def repo_root() -> Path:
@@ -174,6 +180,7 @@ def load_config(
     return ClusterConfig(
         name=name,
         host=table.get("host", ""),
+        user=table.get("user", ""),
         root=root,
         account=table.get("account", ""),
         project=data.get("project", {}).get("name") or Path(root).name,
@@ -235,17 +242,17 @@ def _check_auth(cfg: ClusterConfig, stderr: str) -> None:
     if "keyboard-interactive" not in stderr and "Permission denied" not in stderr:
         return
     raise SystemExit(
-        f"ssh to {cfg.host} was refused:\n"
+        f"ssh to {cfg.target} was refused:\n"
         f"  {stderr.strip().splitlines()[-1]}\n"
         f"MFA needs a terminal, so open the connection once yourself:\n"
-        f"    ssh {cfg.host} true\n"
+        f"    ssh {cfg.target} true\n"
         f"ControlMaster keeps it alive for the commands that follow. Then retry."
     )
 
 
 def _ssh(cfg: ClusterConfig, command: str, *, check: bool = True) -> str:
     """Run a shell command on the login node and return its stdout."""
-    argv = ["bash", "-c", command] if _local_mode() else ["ssh", cfg.host, command]
+    argv = ["bash", "-c", command] if _local_mode() else ["ssh", cfg.target, command]
     proc = _run(argv)
     _check_auth(cfg, proc.stderr)
     if check and proc.returncode != 0:
@@ -263,7 +270,7 @@ def _ssh_script(cfg: ClusterConfig, script: Path, *args: str) -> str:
     quoted = " ".join(shlex.quote(a) for a in args)
     body = script.read_text()
     argv = ["bash", "-s", "--", *args] if _local_mode() else [
-        "ssh", cfg.host, f"bash -s -- {quoted}"
+        "ssh", cfg.target, f"bash -s -- {quoted}"
     ]
     proc = subprocess.run(
         argv, input=body, capture_output=True, text=True, check=False
@@ -278,7 +285,7 @@ def _ssh_script(cfg: ClusterConfig, script: Path, *args: str) -> str:
 
 def _remote_path(cfg: ClusterConfig, path: str) -> str:
     """An rsync/git style location for something on the cluster."""
-    return path if _local_mode() else f"{cfg.host}:{path}"
+    return path if _local_mode() else f"{cfg.target}:{path}"
 
 
 def _field(output: str, key: str) -> str:
@@ -290,7 +297,7 @@ def _field(output: str, key: str) -> str:
 
 
 def _remote_root(cfg: ClusterConfig) -> str:
-    key = (cfg.host, cfg.root)
+    key = (cfg.target, cfg.root)
     if key not in _ROOT_CACHE:
         _ROOT_CACHE[key] = _ssh(cfg, f'printf "%s" "{cfg.root}"').strip()
     return _ROOT_CACHE[key]
