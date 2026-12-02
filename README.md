@@ -295,6 +295,44 @@ a clean tree nor the cluster.
 `EXPERIMENT_LOCAL_MODE=1` runs every "remote" command in a local shell,
 which is how the cluster flow is exercised without a cluster.
 
+### More than one cluster
+
+Each `[clusters.<name>]` table describes one cluster. With more than one, a
+top-level `default` names the cluster used when none is given. It must come
+before the first table:
+
+```toml
+default = "vulcan"
+
+[clusters.vulcan]
+host = "vulcan"
+root = "$HOME/scratch/my-project"
+account = "my-slurm-account"
+
+[clusters.fir]
+host = "fir"
+user = "alice"                       # optional, connects as alice@fir
+root = "$HOME/scratch/my-project"
+account = "other-slurm-account"
+
+[clusters.fir.slurm]                 # optional, on top of [slurm]
+time = "03:00:00"
+```
+
+`--cluster <name>` picks a cluster for `single`, `sweep`, `status` and
+`sync`, and an experiment can name its own with `Experiment(cluster="fir")`.
+The flag wins over the experiment, which wins over `default`. `queue` and
+`logs` always reach the cluster of the experiment's last dispatch, and
+`setup(cluster="fir")` provisions one cluster.
+
+```bash
+run.py sweep --num-workers 6 --slurm --cluster fir
+run.py sync --cluster fir
+```
+
+An experiment's `slurm` resources apply on every cluster, so an `account`
+set there must exist on the cluster it is dispatched to.
+
 ## Scheduling a weekly benchmark
 
 `experiment.weekly` is a stateless scheduler for a benchmark that should run
