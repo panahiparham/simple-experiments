@@ -156,7 +156,8 @@ def load_config(
     Args:
         path: The ``cluster.toml`` to read, defaulting to the repo root's.
         cluster: The ``[clusters.<name>]`` table to use, defaulting to
-            ``default``, or to the only cluster when there is one.
+            ``default``, or to the only cluster when there is one. Its own
+            ``[slurm]`` table overrides the shared one.
 
     Returns:
         The parsed configuration.
@@ -176,6 +177,11 @@ def load_config(
     _reject_unknown(slurm, SlurmResources.__optional_keys__, "[slurm] key(s)", path)
     name = _cluster_name(data, cluster, path)
     table = data["clusters"][name]
+    own_slurm = table.get("slurm", {})
+    _reject_unknown(
+        own_slurm, SlurmResources.__optional_keys__,
+        f"[clusters.{name}.slurm] key(s)", path,
+    )
     root = table.get("root", "")
     return ClusterConfig(
         name=name,
@@ -187,7 +193,7 @@ def load_config(
         src_dirs=data.get("project", {}).get("src_dirs", ["src"]),
         post_sync=data.get("project", {}).get("post_sync", ""),
         venvs=data.get("venvs", {}),
-        slurm=slurm,
+        slurm={**slurm, **own_slurm},
         path=path,
     )
 
