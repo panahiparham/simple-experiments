@@ -168,6 +168,47 @@ def test_src_dirs_default_to_src(tmp_path):
     assert slurm.load_config(path).src_dirs == ["src"]
 
 
+TWO_CLUSTERS = (
+    'default = "cedar"\n'
+    '[clusters.cedar]\nhost = "cedar"\n'
+    '[clusters.fir]\nhost = "fir"\n'
+)
+
+
+def test_the_only_cluster_is_used_without_a_default(tmp_path):
+    path = write_config(tmp_path, '[clusters.cedar]\nhost = "cedar"\n')
+
+    assert slurm.load_config(path).host == "cedar"
+
+
+def test_the_default_cluster_is_used_when_none_is_named(tmp_path):
+    path = write_config(tmp_path, TWO_CLUSTERS)
+
+    assert slurm.load_config(path).name == "cedar"
+
+
+def test_a_named_cluster_overrides_the_default(tmp_path):
+    path = write_config(tmp_path, TWO_CLUSTERS)
+
+    assert slurm.load_config(path, cluster="fir").host == "fir"
+
+
+def test_an_unknown_cluster_is_refused_listing_the_known_ones(tmp_path):
+    path = write_config(tmp_path, TWO_CLUSTERS)
+
+    with pytest.raises(SystemExit, match=r"no cluster 'nibi'.*\['cedar', 'fir'\]"):
+        slurm.load_config(path, cluster="nibi")
+
+
+def test_several_clusters_without_a_default_are_refused(tmp_path):
+    path = write_config(
+        tmp_path, '[clusters.cedar]\nhost = "cedar"\n[clusters.fir]\nhost = "fir"\n'
+    )
+
+    with pytest.raises(SystemExit, match=r"set default to one of \['cedar', 'fir'\]"):
+        slurm.load_config(path)
+
+
 def test_an_unknown_slurm_key_is_rejected(tmp_path):
     path = write_config(tmp_path, '[slurm]\ntme = "0:10:00"\n')
 
