@@ -682,7 +682,8 @@ def dispatch(  # noqa: PLR0913
         return
 
     _write_state(label, {
-        "runid": runid, "sha": sha, "label": label, "rundir": rundir,
+        "runid": runid, "sha": sha, "label": label, "cluster": cfg.name,
+        "rundir": rundir,
         "venv": venv, "venv_path": venv_path, "jobs": jobs, "submitted": _utc(),
     })
     listed = ", ".join(f"{k} {v}" for k, v in jobs.items())
@@ -857,8 +858,8 @@ def is_queued(*, label: str, config_path: str | Path | None = None) -> bool:
         SystemExit: If nothing has been dispatched, or the login node can't
             be reached.
     """
-    cfg = load_config(config_path)
     state = _require_state(label)
+    cfg = load_config(config_path, state["cluster"])
     ids = ",".join(v for v in state.get("jobs", {}).values() if v)
     if not ids:
         raise SystemExit(f"[{label}] no job ids recorded")
@@ -894,8 +895,8 @@ def status(*, label: str, config_path: str | Path | None = None) -> None:
         label: The experiment name.
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
     """
-    cfg = load_config(config_path)
     state = _require_state(label)
+    cfg = load_config(config_path, state["cluster"])
     ids = ",".join(v for v in state.get("jobs", {}).values() if v)
     if not ids:
         raise SystemExit(f"[{label}] no job ids recorded")
@@ -931,8 +932,8 @@ def logs(
         task: An array task index. Given one, print that task's log rather than
             listing the fetched files.
     """
-    cfg = load_config(config_path)
     state = _require_state(label)
+    cfg = load_config(config_path, state["cluster"])
     dest = repo_root() / ".cluster" / "logs" / label
     dest.mkdir(parents=True, exist_ok=True)
 

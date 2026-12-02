@@ -841,7 +841,9 @@ def test_fetching_logs_compresses_the_transfer(cluster, repo, rsync_calls):
     (rundir / "logs" / "toy_0.out").write_text("step 0")
     state = repo / ".cluster" / "toy.json"
     state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text(json.dumps({"runid": "toy_x", "rundir": str(rundir)}))
+    state.write_text(json.dumps(
+        {"runid": "toy_x", "cluster": "cedar", "rundir": str(rundir)}
+    ))
 
     slurm.logs(label="toy")
 
@@ -998,7 +1000,9 @@ def squeue(tmp_path, repo, monkeypatch):
         monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
         state = repo / ".cluster" / "toy.json"
         state.parent.mkdir(exist_ok=True)
-        state.write_text('{"runid": "toy_x", "jobs": {"sweep": "1"}}')
+        state.write_text(
+            '{"runid": "toy_x", "cluster": "cedar", "jobs": {"sweep": "1"}}'
+        )
 
     return install
 
@@ -1071,11 +1075,28 @@ def test_a_command_needing_a_dispatch_is_refused_before_one(cluster, call):
         call(label="toy")
 
 
+@pytest.mark.parametrize(
+    "call",
+    [slurm.status, slurm.logs, slurm.is_queued],
+    ids=["status", "logs", "is_queued"],
+)
+def test_a_command_needing_a_dispatch_goes_to_the_dispatched_cluster(
+    cluster, repo, call
+):
+    cluster()
+    state = repo / ".cluster" / "toy.json"
+    state.parent.mkdir()
+    state.write_text('{"runid": "toy_x", "cluster": "gone", "jobs": {"a": "1"}}')
+
+    with pytest.raises(SystemExit, match="no cluster 'gone'"):
+        call(label="toy")
+
+
 def test_a_dispatch_that_recorded_no_job_ids_is_refused(cluster, repo):
     cluster()
     state = repo / ".cluster" / "toy.json"
     state.parent.mkdir()
-    state.write_text('{"runid": "toy_x", "jobs": {}}')
+    state.write_text('{"runid": "toy_x", "cluster": "cedar", "jobs": {}}')
 
     with pytest.raises(SystemExit, match="no job ids recorded"):
         slurm.is_queued(label="toy")
