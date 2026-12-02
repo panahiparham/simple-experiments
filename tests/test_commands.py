@@ -464,6 +464,28 @@ def test_status_with_slurm_reports_the_named_clusters_account(
     assert resources == "[toy] cpu venv: --account=def-b"
 
 
+def test_status_with_slurm_reports_the_experiments_clusters_account(
+    experiment, tmp_path, capsys
+):
+    experiment = dataclasses.replace(experiment, cluster="fir")
+
+    resources = slurm_status(experiment, tmp_path, capsys, TWO_ACCOUNTS)
+
+    assert resources == "[toy] cpu venv: --account=def-b"
+
+
+def test_a_cluster_flag_overrides_the_experiments_cluster(
+    experiment, tmp_path, capsys
+):
+    experiment = dataclasses.replace(experiment, cluster="fir")
+
+    resources = slurm_status(
+        experiment, tmp_path, capsys, TWO_ACCOUNTS, ["--cluster", "cedar"]
+    )
+
+    assert resources == "[toy] cpu venv: --account=def-a"
+
+
 def test_a_cluster_flag_without_a_name_is_refused(experiment):
     with pytest.raises(SystemExit, match="--cluster needs a name"):
         run(experiment, refuse, ["status", "--slurm", "--cluster"])
