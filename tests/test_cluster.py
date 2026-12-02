@@ -243,6 +243,30 @@ def test_an_experiment_with_no_overrides_gets_the_defaults(tmp_path):
     assert resources == {"time": "0:10:00"}
 
 
+def test_a_cluster_override_lands_between_the_defaults_and_the_experiment(
+    tmp_path,
+):
+    path = write_config(
+        tmp_path,
+        '[clusters.fir.slurm]\ntime = "3:00:00"\nmem = "8G"\n'
+        '[slurm]\ntime = "0:10:00"\nmem = "4G"\ncpus_per_task = 2\n',
+    )
+    experiment = experiment_at(tmp_path, SlurmResources(mem="16G"))
+
+    resources = slurm.resources_for(slurm.load_config(path), experiment)
+
+    assert resources == {"time": "3:00:00", "mem": "16G", "cpus_per_task": 2}
+
+
+def test_an_unknown_cluster_slurm_key_is_rejected(tmp_path):
+    path = write_config(tmp_path, '[clusters.fir.slurm]\ntme = "0:10:00"\n')
+
+    with pytest.raises(
+        SystemExit, match=r"unknown \[clusters.fir.slurm\] key\(s\) \['tme'\]"
+    ):
+        slurm.load_config(path)
+
+
 def test_a_job_asking_for_a_gpu_runs_in_the_gpu_venv():
     assert slurm.venv_name({"gpus": 1}) == "gpu"
 
