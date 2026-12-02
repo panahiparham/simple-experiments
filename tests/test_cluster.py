@@ -37,7 +37,7 @@ def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
 def repo(tmp_path, monkeypatch) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    write_config(root, '[cluster]\nhost = "cedar"\naccount = "def-a"\n')
+    write_config(root, '[clusters.cedar]\nhost = "cedar"\naccount = "def-a"\n')
     (root / "uv.lock").write_text("version = 1\n")
     git(root, "init", "-q")
     git(root, "config", "user.email", "test@example.com")
@@ -61,7 +61,7 @@ def cluster(repo, monkeypatch):
         root = repo.parent / "cluster"
         write_config(
             repo,
-            f'[cluster]\nhost = "cedar"\nroot = "{root}"\naccount = "def-a"\n'
+            f'[clusters.cedar]\nhost = "cedar"\nroot = "{root}"\naccount = "def-a"\n'
             '\n[project]\nname = "toy"\nsrc_dirs = ["src"]\n'
             f'\n[slurm]\ntime = "0:10:00"\ncpus_per_task = 2\ngpus = {gpus}\n'
             f"mps = {str(mps).lower()}\n"
@@ -157,15 +157,56 @@ def test_a_missing_config_is_refused_naming_the_path(tmp_path):
 
 
 def test_the_project_name_falls_back_to_the_roots_basename(tmp_path):
-    path = write_config(tmp_path, '[cluster]\nroot = "/scratch/alice/myproj"\n')
+    path = write_config(tmp_path, '[clusters.cedar]\nroot = "/scratch/alice/myproj"\n')
 
     assert slurm.load_config(path).project == "myproj"
 
 
 def test_src_dirs_default_to_src(tmp_path):
-    path = write_config(tmp_path, '[cluster]\nroot = "/scratch/alice/myproj"\n')
+    path = write_config(tmp_path, '[clusters.cedar]\nroot = "/scratch/alice/myproj"\n')
 
     assert slurm.load_config(path).src_dirs == ["src"]
+
+
+TWO_CLUSTERS = (
+    'default = "cedar"\n'
+    '[clusters.cedar]\nhost = "cedar"\n'
+    '[clusters.fir]\nhost = "fir"\n'
+)
+
+
+def test_the_only_cluster_is_used_without_a_default(tmp_path):
+    path = write_config(tmp_path, '[clusters.cedar]\nhost = "cedar"\n')
+
+    assert slurm.load_config(path).host == "cedar"
+
+
+def test_the_default_cluster_is_used_when_none_is_named(tmp_path):
+    path = write_config(tmp_path, TWO_CLUSTERS)
+
+    assert slurm.load_config(path).name == "cedar"
+
+
+def test_a_named_cluster_overrides_the_default(tmp_path):
+    path = write_config(tmp_path, TWO_CLUSTERS)
+
+    assert slurm.load_config(path, cluster="fir").host == "fir"
+
+
+def test_an_unknown_cluster_is_refused_listing_the_known_ones(tmp_path):
+    path = write_config(tmp_path, TWO_CLUSTERS)
+
+    with pytest.raises(SystemExit, match=r"no cluster 'nibi'.*\['cedar', 'fir'\]"):
+        slurm.load_config(path, cluster="nibi")
+
+
+def test_several_clusters_without_a_default_are_refused(tmp_path):
+    path = write_config(
+        tmp_path, '[clusters.cedar]\nhost = "cedar"\n[clusters.fir]\nhost = "fir"\n'
+    )
+
+    with pytest.raises(SystemExit, match=r"set default to one of \['cedar', 'fir'\]"):
+        slurm.load_config(path)
 
 
 def test_an_unknown_slurm_key_is_rejected(tmp_path):
@@ -185,7 +226,7 @@ def test_a_leftover_experiments_table_is_rejected(tmp_path):
 def test_an_experiment_override_lands_on_top_of_the_defaults(tmp_path):
     path = write_config(
         tmp_path,
-        '[slurm]\ntime = "0:10:00"\ncpus_per_task = 2\n',
+        '[clusters.cedar]\n[slurm]\ntime = "0:10:00"\ncpus_per_task = 2\n',
     )
     experiment = experiment_at(tmp_path, SlurmResources(time="8:00:00"))
 
@@ -195,11 +236,35 @@ def test_an_experiment_override_lands_on_top_of_the_defaults(tmp_path):
 
 
 def test_an_experiment_with_no_overrides_gets_the_defaults(tmp_path):
-    path = write_config(tmp_path, '[slurm]\ntime = "0:10:00"\n')
+    path = write_config(tmp_path, '[clusters.cedar]\n[slurm]\ntime = "0:10:00"\n')
 
     resources = slurm.resources_for(slurm.load_config(path), experiment_at(tmp_path))
 
     assert resources == {"time": "0:10:00"}
+
+
+def test_a_cluster_override_lands_between_the_defaults_and_the_experiment(
+    tmp_path,
+):
+    path = write_config(
+        tmp_path,
+        '[clusters.fir.slurm]\ntime = "3:00:00"\nmem = "8G"\n'
+        '[slurm]\ntime = "0:10:00"\nmem = "4G"\ncpus_per_task = 2\n',
+    )
+    experiment = experiment_at(tmp_path, SlurmResources(mem="16G"))
+
+    resources = slurm.resources_for(slurm.load_config(path), experiment)
+
+    assert resources == {"time": "3:00:00", "mem": "16G", "cpus_per_task": 2}
+
+
+def test_an_unknown_cluster_slurm_key_is_rejected(tmp_path):
+    path = write_config(tmp_path, '[clusters.fir.slurm]\ntme = "0:10:00"\n')
+
+    with pytest.raises(
+        SystemExit, match=r"unknown \[clusters.fir.slurm\] key\(s\) \['tme'\]"
+    ):
+        slurm.load_config(path)
 
 
 def test_a_job_asking_for_a_gpu_runs_in_the_gpu_venv():
@@ -248,7 +313,7 @@ def test_a_full_resource_table_produces_flags_in_command_line_order():
 
 
 def test_a_job_with_no_account_anywhere_is_refused(tmp_path):
-    cfg = slurm.load_config(write_config(tmp_path, '[cluster]\nroot = "/scratch"\n'))
+    cfg = slurm.load_config(write_config(tmp_path, '[clusters.a]\nroot = "/scratch"\n'))
 
     with pytest.raises(SystemExit, match="no Slurm account set in"):
         slurm._sbatch_argv(cfg, {}, wrap="true")
@@ -256,7 +321,7 @@ def test_a_job_with_no_account_anywhere_is_refused(tmp_path):
 
 def test_a_resource_account_overrides_the_cluster_account(tmp_path):
     cfg = slurm.load_config(
-        write_config(tmp_path, '[cluster]\naccount = "def-default"\n')
+        write_config(tmp_path, '[clusters.cedar]\naccount = "def-default"\n')
     )
 
     argv = slurm._sbatch_argv(cfg, {"account": "def-other"}, wrap="true")
@@ -266,7 +331,7 @@ def test_a_resource_account_overrides_the_cluster_account(tmp_path):
 
 def test_the_wrapped_command_comes_after_every_flag(tmp_path):
     cfg = slurm.load_config(
-        write_config(tmp_path, '[cluster]\naccount = "def-default"\n')
+        write_config(tmp_path, '[clusters.cedar]\naccount = "def-default"\n')
     )
 
     argv = slurm._sbatch_argv(cfg, {"time": "1:00:00"}, "--job-name=x", wrap="true")
@@ -344,21 +409,30 @@ def test_an_ordinary_argument_is_quoted():
 
 
 def test_an_mfa_refusal_says_to_open_the_connection_by_hand(tmp_path):
-    cfg = slurm.load_config(write_config(tmp_path, '[cluster]\nhost = "cedar"\n'))
+    cfg = slurm.load_config(write_config(tmp_path, '[clusters.a]\nhost = "cedar"\n'))
 
     with pytest.raises(SystemExit, match="ssh cedar true"):
         slurm._check_auth(cfg, "cedar: Permission denied (keyboard-interactive)")
 
 
 def test_a_rejected_key_says_to_open_the_connection_by_hand(tmp_path):
-    cfg = slurm.load_config(write_config(tmp_path, '[cluster]\nhost = "cedar"\n'))
+    cfg = slurm.load_config(write_config(tmp_path, '[clusters.a]\nhost = "cedar"\n'))
 
     with pytest.raises(SystemExit, match="ssh cedar true"):
         slurm._check_auth(cfg, "cedar: Permission denied (publickey)")
 
 
+def test_a_refusal_names_the_configured_user(tmp_path):
+    cfg = slurm.load_config(
+        write_config(tmp_path, '[clusters.a]\nhost = "cedar"\nuser = "alice"\n')
+    )
+
+    with pytest.raises(SystemExit, match="ssh alice@cedar true"):
+        slurm._check_auth(cfg, "cedar: Permission denied (publickey)")
+
+
 def test_an_error_that_is_not_an_ssh_refusal_is_left_alone(tmp_path):
-    cfg = slurm.load_config(write_config(tmp_path, '[cluster]\nhost = "cedar"\n'))
+    cfg = slurm.load_config(write_config(tmp_path, '[clusters.a]\nhost = "cedar"\n'))
 
     assert slurm._check_auth(cfg, "rsync: link_stat failed: No such file") is None
 
@@ -714,7 +788,7 @@ def test_fetch_mirrors_the_clusters_database(cluster, tmp_path):
 
     slurm.fetch(experiment_at(local))
 
-    assert (local / "cluster" / "toy.db").read_text() == "merged"
+    assert (local / "cluster" / "cedar" / "toy.db").read_text() == "merged"
 
 
 def test_fetch_mirrors_a_sweeps_leftover_parts(cluster, tmp_path):
@@ -725,7 +799,7 @@ def test_fetch_mirrors_a_sweeps_leftover_parts(cluster, tmp_path):
 
     slurm.fetch(experiment_at(local))
 
-    mirrored = local / "cluster" / "toy.parts" / "part-0.db"
+    mirrored = local / "cluster" / "cedar" / "toy.parts" / "part-0.db"
     assert mirrored.read_text() == "worker zero"
 
 
@@ -741,7 +815,20 @@ def test_fetching_again_drops_parts_the_cluster_has_merged(cluster, tmp_path):
     slurm.fetch(experiment_at(local))
 
     mirrored = sorted(p.relative_to(local) for p in local.rglob("*.db"))
-    assert mirrored == [Path("cluster/toy.db")]
+    assert mirrored == [Path("cluster/cedar/toy.db")]
+
+
+def test_fetch_leaves_another_clusters_mirror_alone(cluster, tmp_path):
+    remote = cluster() / "results" / "toy"
+    remote.mkdir(parents=True)
+    (remote / "toy.db").write_text("merged")
+    local = tmp_path / "local"
+    (local / "cluster" / "fir").mkdir(parents=True)
+    (local / "cluster" / "fir" / "toy.db").write_text("from fir")
+
+    slurm.fetch(experiment_at(local))
+
+    assert (local / "cluster" / "fir" / "toy.db").read_text() == "from fir"
 
 
 def test_fetch_leaves_the_local_results_alone(cluster, tmp_path):
@@ -766,7 +853,7 @@ def test_fetch_skips_the_clusters_copy_of_local_results(cluster, tmp_path):
 
     slurm.fetch(experiment_at(local))
 
-    assert not (local / "cluster" / "local").exists()
+    assert not (local / "cluster" / "cedar" / "local").exists()
 
 
 @pytest.fixture
@@ -800,7 +887,9 @@ def test_fetching_logs_compresses_the_transfer(cluster, repo, rsync_calls):
     (rundir / "logs" / "toy_0.out").write_text("step 0")
     state = repo / ".cluster" / "toy.json"
     state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text(json.dumps({"runid": "toy_x", "rundir": str(rundir)}))
+    state.write_text(json.dumps(
+        {"runid": "toy_x", "cluster": "cedar", "rundir": str(rundir)}
+    ))
 
     slurm.logs(label="toy")
 
@@ -957,7 +1046,9 @@ def squeue(tmp_path, repo, monkeypatch):
         monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
         state = repo / ".cluster" / "toy.json"
         state.parent.mkdir(exist_ok=True)
-        state.write_text('{"runid": "toy_x", "jobs": {"sweep": "1"}}')
+        state.write_text(
+            '{"runid": "toy_x", "cluster": "cedar", "jobs": {"sweep": "1"}}'
+        )
 
     return install
 
@@ -978,6 +1069,28 @@ def test_deleting_a_mirrored_run_deletes_it_on_the_cluster(
 
     assert completed(experiment_at(remote_results))["a"] == {"r1"}
     assert completed(experiment_at(local))["a"] == {"r1"}
+
+
+def test_deleting_a_mirrored_run_deletes_it_on_every_cluster_holding_it(
+    remote_results, repo, squeue, tmp_path
+):
+    fir = tmp_path / "fir" / "results" / "toy"
+    config = repo / slurm.DEFAULT_CONFIG_PATH
+    config.write_text(
+        f'default = "cedar"\n{config.read_text()}'
+        f'[clusters.fir]\nroot = "{tmp_path / "fir"}"\n'
+    )
+    store(remote_results / "a.db", "r0", "r1")
+    store(fir / "a.db", "r0", "r2")
+    local = tmp_path / "local"
+    slurm.fetch(experiment_at(local))
+    slurm.fetch(experiment_at(local), cluster="fir")
+    squeue(queued=False)
+
+    delete(local, "--component", "a", "--run-id", "r0", "--yes")
+
+    assert completed(experiment_at(remote_results))["a"] == {"r1"}
+    assert completed(experiment_at(fir))["a"] == {"r2"}
 
 
 def test_deleting_reaches_runs_finished_since_the_last_sync(
@@ -1030,11 +1143,28 @@ def test_a_command_needing_a_dispatch_is_refused_before_one(cluster, call):
         call(label="toy")
 
 
+@pytest.mark.parametrize(
+    "call",
+    [slurm.status, slurm.logs, slurm.is_queued],
+    ids=["status", "logs", "is_queued"],
+)
+def test_a_command_needing_a_dispatch_goes_to_the_dispatched_cluster(
+    cluster, repo, call
+):
+    cluster()
+    state = repo / ".cluster" / "toy.json"
+    state.parent.mkdir()
+    state.write_text('{"runid": "toy_x", "cluster": "gone", "jobs": {"a": "1"}}')
+
+    with pytest.raises(SystemExit, match="no cluster 'gone'"):
+        call(label="toy")
+
+
 def test_a_dispatch_that_recorded_no_job_ids_is_refused(cluster, repo):
     cluster()
     state = repo / ".cluster" / "toy.json"
     state.parent.mkdir()
-    state.write_text('{"runid": "toy_x", "jobs": {}}')
+    state.write_text('{"runid": "toy_x", "cluster": "cedar", "jobs": {}}')
 
     with pytest.raises(SystemExit, match="no job ids recorded"):
         slurm.is_queued(label="toy")

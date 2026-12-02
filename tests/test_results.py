@@ -239,7 +239,9 @@ def test_a_migrated_database_keeps_its_runs(experiment):
     [
         pytest.param(lambda e: database_path(e, "a"), id="merged"),
         pytest.param(lambda e: _part_path(e, "a", "0"), id="part"),
-        pytest.param(lambda e: e.results_dir / "cluster" / "a.db", id="cluster"),
+        pytest.param(
+            lambda e: e.results_dir / "cluster" / "vulcan" / "a.db", id="cluster"
+        ),
         pytest.param(lambda e: e.results_dir / "local" / "a.db", id="local"),
     ],
 )
@@ -679,20 +681,29 @@ def mirror(experiment: Experiment, name: str) -> Experiment:
     return dataclasses.replace(experiment, results_dir=experiment.results_dir / name)
 
 
-@pytest.mark.parametrize("name", ["cluster", "local"])
+@pytest.mark.parametrize("name", ["cluster/vulcan", "local"])
 def test_mirrored_runs_count_as_completed(experiment, name):
     run_everything(mirror(experiment, name))
     merge_parts(mirror(experiment, name))
     assert {k: len(v) for k, v in completed(experiment).items()} == {"a": 3, "b": 2}
 
 
+def test_runs_mirrored_from_two_clusters_count_as_completed(experiment):
+    a, b = experiment.components
+    vulcan = mirror(experiment, "cluster/vulcan")
+    fir = mirror(experiment, "cluster/fir")
+    run_everything(dataclasses.replace(vulcan, components=[a]))
+    run_everything(dataclasses.replace(fir, components=[b]))
+    assert {k: len(v) for k, v in completed(experiment).items()} == {"a": 3, "b": 2}
+
+
 def test_a_mirrored_sweep_in_flight_counts_as_completed(experiment):
-    run_everything(mirror(experiment, "cluster"), num_workers=2)
+    run_everything(mirror(experiment, "cluster/vulcan"), num_workers=2)
     assert len(completed(experiment)["a"]) == 3
 
 
 def test_mirrored_runs_load_back(experiment):
-    run_everything(mirror(experiment, "cluster"))
+    run_everything(mirror(experiment, "cluster/vulcan"))
     run_id = load_runs(experiment, "a")["run_id"][0]
     [loaded] = load_metric(experiment, "a", "reward", [run_id])
     assert loaded is not None
@@ -700,12 +711,12 @@ def test_mirrored_runs_load_back(experiment):
 
 def test_a_run_both_here_and_mirrored_loads_once(experiment):
     run_everything(experiment)
-    run_everything(mirror(experiment, "cluster"))
+    run_everything(mirror(experiment, "cluster/vulcan"))
     assert load_runs(experiment, "a").height == 3
 
 
 def test_merging_leaves_a_mirror_in_place(experiment):
-    run_everything(mirror(experiment, "cluster"), num_workers=2)
+    run_everything(mirror(experiment, "cluster/vulcan"), num_workers=2)
     assert merge_parts(experiment) == 0
     assert len(completed(experiment)["a"]) == 3
 
@@ -797,7 +808,7 @@ def test_a_metric_loads_across_parts_and_mirrors(experiment):
     plan = plan_experiment(experiment)
     with ResultWriter(experiment, "0") as writer:
         writer.save(plan[0], [result(r.seed) for r in plan[0].runs])
-    run_everything(mirror(experiment, "cluster"))
+    run_everything(mirror(experiment, "cluster/vulcan"))
     run_ids = run_ids_by_seed(experiment, "a")
 
     loaded = load_metric(experiment, "a", "reward", run_ids)

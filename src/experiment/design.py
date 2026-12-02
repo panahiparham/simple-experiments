@@ -123,12 +123,15 @@ class Experiment:
         results_dir: The directory holding the experiment's databases.
         slurm: The resources this experiment's jobs ask for on top of the
             cluster config's ``[slurm]`` defaults.
+        cluster: The cluster to use when ``--cluster`` names none, in place of
+            the cluster config's default.
     """
 
     name: str
     components: Sequence[Component]
     results_dir: Path
     slurm: SlurmResources = dataclasses.field(default_factory=SlurmResources)
+    cluster: str | None = None
 
     def __post_init__(self) -> None:
         _require_identifier(self.name, "experiment")

@@ -14,6 +14,7 @@ import pickle
 import subprocess
 import sys
 import textwrap
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -393,10 +394,13 @@ def test_status_says_nothing_about_workers_when_finished(experiment, capsys):
     assert "num-workers" not in capsys.readouterr().out
 
 
-def slurm_status(experiment, tmp_path, capsys, toml: str) -> str:
+def slurm_status(
+    experiment, tmp_path, capsys, toml: str, flags: Sequence[str] = ()
+) -> str:
     config = tmp_path / "cluster.toml"
     config.write_text(toml)
-    run(experiment, refuse, ["status", "--slurm", "--slurm-config", str(config)])
+    argv = ["status", "--slurm", "--slurm-config", str(config), *flags]
+    run(experiment, refuse, argv)
     return capsys.readouterr().out.strip().splitlines()[-1]
 
 
@@ -408,7 +412,7 @@ def test_status_with_slurm_reports_what_a_dispatch_would_request(
     )
 
     resources = slurm_status(experiment, tmp_path, capsys, (
-        '[cluster]\naccount = "def-a"\n'
+        '[clusters.cedar]\naccount = "def-a"\n'
         '[slurm]\ntime = "1:00:00"\nmem_per_cpu = "4G"\n'
     ))
 
@@ -422,7 +426,7 @@ def test_status_with_slurm_reports_no_mps_for_a_cpu_job(
     experiment, tmp_path, capsys
 ):
     resources = slurm_status(experiment, tmp_path, capsys, (
-        '[cluster]\naccount = "def-a"\n[slurm]\nmps = true\n'
+        '[clusters.cedar]\naccount = "def-a"\n[slurm]\nmps = true\n'
     ))
 
     assert resources == "[toy] cpu venv: --account=def-a"
@@ -430,7 +434,61 @@ def test_status_with_slurm_reports_no_mps_for_a_cpu_job(
 
 def test_status_with_slurm_needs_an_account(experiment, tmp_path, capsys):
     with pytest.raises(SystemExit, match="no Slurm account"):
-        slurm_status(experiment, tmp_path, capsys, '[slurm]\ntime = "1:00:00"\n')
+        slurm_status(
+            experiment, tmp_path, capsys,
+            '[clusters.cedar]\n[slurm]\ntime = "1:00:00"\n',
+        )
+
+
+TWO_ACCOUNTS = (
+    'default = "cedar"\n'
+    '[clusters.cedar]\naccount = "def-a"\n'
+    '[clusters.fir]\naccount = "def-b"\n'
+)
+
+
+def test_status_with_slurm_reports_the_default_clusters_account(
+    experiment, tmp_path, capsys
+):
+    resources = slurm_status(experiment, tmp_path, capsys, TWO_ACCOUNTS)
+
+    assert resources == "[toy] cpu venv: --account=def-a"
+
+
+@pytest.mark.parametrize("flags", [["--cluster", "fir"], ["--cluster=fir"]])
+def test_status_with_slurm_reports_the_named_clusters_account(
+    experiment, tmp_path, capsys, flags
+):
+    resources = slurm_status(experiment, tmp_path, capsys, TWO_ACCOUNTS, flags)
+
+    assert resources == "[toy] cpu venv: --account=def-b"
+
+
+def test_status_with_slurm_reports_the_experiments_clusters_account(
+    experiment, tmp_path, capsys
+):
+    experiment = dataclasses.replace(experiment, cluster="fir")
+
+    resources = slurm_status(experiment, tmp_path, capsys, TWO_ACCOUNTS)
+
+    assert resources == "[toy] cpu venv: --account=def-b"
+
+
+def test_a_cluster_flag_overrides_the_experiments_cluster(
+    experiment, tmp_path, capsys
+):
+    experiment = dataclasses.replace(experiment, cluster="fir")
+
+    resources = slurm_status(
+        experiment, tmp_path, capsys, TWO_ACCOUNTS, ["--cluster", "cedar"]
+    )
+
+    assert resources == "[toy] cpu venv: --account=def-a"
+
+
+def test_a_cluster_flag_without_a_name_is_refused(experiment):
+    with pytest.raises(SystemExit, match="--cluster needs a name"):
+        run(experiment, refuse, ["status", "--slurm", "--cluster"])
 
 
 def test_status_without_slurm_reports_no_resources(experiment, capsys):

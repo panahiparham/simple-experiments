@@ -7,6 +7,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
+### Added
+
+- `cluster.toml` can describe several clusters, each with its own host, root,
+  account and optional `user` and `[slurm]` overrides (#31).
+- `--cluster <name>` and `Experiment.cluster` pick the cluster a dispatch,
+  sync or resource report uses (#31).
+
+### Changed
+
+- **Breaking:** `[cluster]` is replaced by `[clusters.<name>]` tables and a
+  top-level `default` (#31).
+- **Breaking:** Each cluster's results are mirrored into
+  `results/<experiment>/cluster/<name>/`; mirrors in `cluster/` must be moved
+  there (#31).
+- **Breaking:** Dispatch records its cluster, and `queue` and `logs` reach
+  that cluster; earlier dispatch state needs a `"cluster"` entry (#31).
+- `run.py delete` deletes mirrored runs on every cluster holding them (#31).
+
 ## [0.2.1] - 2026-11-08
 
 ### Fixed
@@ -36,7 +56,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 First release: declarative sweeps, sharded runs, one SQLite results database
 per component, and a CLI shared between local and SLURM execution.
 
-[Unreleased]: https://github.com/panahiparham/simple-experiments/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/panahiparham/simple-experiments/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/panahiparham/simple-experiments/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/panahiparham/simple-experiments/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/panahiparham/simple-experiments/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/panahiparham/simple-experiments/releases/tag/v0.1.0

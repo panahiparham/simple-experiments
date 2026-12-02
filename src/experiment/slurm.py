@@ -79,18 +79,20 @@ __all__ = [
 ]
 
 DEFAULT_CONFIG_PATH = "cluster.toml"
-_TABLES = frozenset({"project", "cluster", "venvs", "slurm"})
+_TABLES = frozenset({"default", "project", "clusters", "venvs", "slurm"})
 
 # A configured root may contain a literal $HOME for the cluster's shell to expand.
-# Expanding it costs an ssh round trip, so cache per (host, root) for this process.
+# Expanding it costs an ssh round trip, so cache per (target, root) for this process.
 _ROOT_CACHE: dict[tuple[str, str], str] = {}
 
 
 @dataclasses.dataclass(frozen=True)
 class ClusterConfig:
-    """``cluster.toml``, parsed."""
+    """One cluster of ``cluster.toml``, parsed."""
 
+    name: str
     host: str
+    user: str
     root: str
     account: str
     project: str
@@ -99,6 +101,11 @@ class ClusterConfig:
     venvs: dict[str, list[str]]
     slurm: dict[str, Any]
     path: Path
+
+    @property
+    def target(self) -> str:
+        """Where ssh, rsync and git connect: ``user@host``, or ``host``."""
+        return f"{self.user}@{self.host}" if self.user else self.host
 
 
 def repo_root() -> Path:
@@ -128,18 +135,36 @@ def _reject_unknown(
         )
 
 
-def load_config(path: str | Path | None = None) -> ClusterConfig:
+def _cluster_name(data: dict[str, Any], name: str | None, path: Path) -> str:
+    clusters = data.get("clusters", {})
+    if name is None and len(clusters) == 1:
+        return next(iter(clusters))
+    name = name or data.get("default")
+    if name is None:
+        raise SystemExit(f"{path}: set default to one of {sorted(clusters)}")
+    if name not in clusters:
+        raise SystemExit(f"{path}: no cluster {name!r}; expected any of "
+                         f"{sorted(clusters)}")
+    return name
+
+
+def load_config(
+    path: str | Path | None = None, cluster: str | None = None
+) -> ClusterConfig:
     """Read the cluster/slurm configuration.
 
     Args:
         path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The ``[clusters.<name>]`` table to use, defaulting to
+            ``default``, or to the only cluster when there is one. Its own
+            ``[slurm]`` table overrides the shared one.
 
     Returns:
         The parsed configuration.
 
     Raises:
-        SystemExit: If no config exists at ``path``, or it has an unknown table
-            or ``[slurm]`` key.
+        SystemExit: If no config exists at ``path``, it has an unknown table
+            or ``[slurm]`` key, or the cluster cannot be resolved.
     """
     path = repo_root() / DEFAULT_CONFIG_PATH if path is None else Path(path)
     if not path.is_file():
@@ -150,17 +175,25 @@ def load_config(path: str | Path | None = None) -> ClusterConfig:
     _reject_unknown(data, _TABLES, "table(s)", path)
     slurm = data.get("slurm", {})
     _reject_unknown(slurm, SlurmResources.__optional_keys__, "[slurm] key(s)", path)
-    cluster = data.get("cluster", {})
-    root = cluster.get("root", "")
+    name = _cluster_name(data, cluster, path)
+    table = data["clusters"][name]
+    own_slurm = table.get("slurm", {})
+    _reject_unknown(
+        own_slurm, SlurmResources.__optional_keys__,
+        f"[clusters.{name}.slurm] key(s)", path,
+    )
+    root = table.get("root", "")
     return ClusterConfig(
-        host=cluster.get("host", ""),
+        name=name,
+        host=table.get("host", ""),
+        user=table.get("user", ""),
         root=root,
-        account=cluster.get("account", ""),
+        account=table.get("account", ""),
         project=data.get("project", {}).get("name") or Path(root).name,
         src_dirs=data.get("project", {}).get("src_dirs", ["src"]),
         post_sync=data.get("project", {}).get("post_sync", ""),
         venvs=data.get("venvs", {}),
-        slurm=slurm,
+        slurm={**slurm, **own_slurm},
         path=path,
     )
 
@@ -215,17 +248,17 @@ def _check_auth(cfg: ClusterConfig, stderr: str) -> None:
     if "keyboard-interactive" not in stderr and "Permission denied" not in stderr:
         return
     raise SystemExit(
-        f"ssh to {cfg.host} was refused:\n"
+        f"ssh to {cfg.target} was refused:\n"
         f"  {stderr.strip().splitlines()[-1]}\n"
         f"MFA needs a terminal, so open the connection once yourself:\n"
-        f"    ssh {cfg.host} true\n"
+        f"    ssh {cfg.target} true\n"
         f"ControlMaster keeps it alive for the commands that follow. Then retry."
     )
 
 
 def _ssh(cfg: ClusterConfig, command: str, *, check: bool = True) -> str:
     """Run a shell command on the login node and return its stdout."""
-    argv = ["bash", "-c", command] if _local_mode() else ["ssh", cfg.host, command]
+    argv = ["bash", "-c", command] if _local_mode() else ["ssh", cfg.target, command]
     proc = _run(argv)
     _check_auth(cfg, proc.stderr)
     if check and proc.returncode != 0:
@@ -243,7 +276,7 @@ def _ssh_script(cfg: ClusterConfig, script: Path, *args: str) -> str:
     quoted = " ".join(shlex.quote(a) for a in args)
     body = script.read_text()
     argv = ["bash", "-s", "--", *args] if _local_mode() else [
-        "ssh", cfg.host, f"bash -s -- {quoted}"
+        "ssh", cfg.target, f"bash -s -- {quoted}"
     ]
     proc = subprocess.run(
         argv, input=body, capture_output=True, text=True, check=False
@@ -258,7 +291,7 @@ def _ssh_script(cfg: ClusterConfig, script: Path, *args: str) -> str:
 
 def _remote_path(cfg: ClusterConfig, path: str) -> str:
     """An rsync/git style location for something on the cluster."""
-    return path if _local_mode() else f"{cfg.host}:{path}"
+    return path if _local_mode() else f"{cfg.target}:{path}"
 
 
 def _field(output: str, key: str) -> str:
@@ -270,7 +303,7 @@ def _field(output: str, key: str) -> str:
 
 
 def _remote_root(cfg: ClusterConfig) -> str:
-    key = (cfg.host, cfg.root)
+    key = (cfg.target, cfg.root)
     if key not in _ROOT_CACHE:
         _ROOT_CACHE[key] = _ssh(cfg, f'printf "%s" "{cfg.root}"').strip()
     return _ROOT_CACHE[key]
@@ -323,7 +356,7 @@ def _snapshot_worktree() -> str:
 
 
 def _remote_name(cfg: ClusterConfig) -> str:
-    return f"cluster-{cfg.host}"
+    return f"cluster-{cfg.name}"
 
 
 def _set_remote(cfg: ClusterConfig, bare: str) -> None:
@@ -532,6 +565,7 @@ def dispatch(  # noqa: PLR0913
     mode: str,
     argv: list[str],
     config_path: str | Path | None = None,
+    cluster: str | None = None,
     dry_run: bool = False,
     wip: bool = False,
 ) -> None:
@@ -547,6 +581,7 @@ def dispatch(  # noqa: PLR0913
         mode: Either ``sweep`` or ``single``.
         argv: Arguments passed through to the remote ``run.py``.
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The cluster to use, defaulting to the config's default.
         dry_run: Build and report the jobs without submitting them.
         wip: Run the working tree as it stands, uncommitted and untracked files
             included, instead of requiring it to be clean.
@@ -556,7 +591,7 @@ def dispatch(  # noqa: PLR0913
             missing ``--num-workers``.
     """
     label = experiment.name
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     if mode not in ("sweep", "single"):
         raise SystemExit(f"[{label}] mode {mode!r} cannot be dispatched to the cluster")
 
@@ -660,7 +695,8 @@ def dispatch(  # noqa: PLR0913
         return
 
     _write_state(label, {
-        "runid": runid, "sha": sha, "label": label, "rundir": rundir,
+        "runid": runid, "sha": sha, "label": label, "cluster": cfg.name,
+        "rundir": rundir,
         "venv": venv, "venv_path": venv_path, "jobs": jobs, "submitted": _utc(),
     })
     listed = ", ".join(f"{k} {v}" for k, v in jobs.items())
@@ -669,8 +705,10 @@ def dispatch(  # noqa: PLR0913
           f"  run.py sync     bring the results home", file=sys.stderr)
 
 
-def fetch(experiment, *, config_path: str | Path | None = None) -> None:
-    """Mirror an experiment's cluster results into ``results/cluster/``.
+def fetch(
+    experiment, *, config_path: str | Path | None = None, cluster: str | None = None
+) -> None:
+    """Mirror an experiment's cluster results into ``results/cluster/<name>/``.
 
     The mirror is the cluster's copy, never written here, so each fetch makes
     it match the cluster again: rsync sends only what changed since the last
@@ -684,11 +722,12 @@ def fetch(experiment, *, config_path: str | Path | None = None) -> None:
     Args:
         experiment: The experiment to fetch.
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The cluster to use, defaulting to the config's default.
 
     Raises:
         SystemExit: If nothing has been dispatched yet, or rsync fails.
     """
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     remote = f"{_remote_root(cfg)}/results/{experiment.name}"
     if not _ssh(cfg, f"test -d {shlex.quote(remote)} && echo yes",
                 check=False).strip():
@@ -705,7 +744,7 @@ def fetch(experiment, *, config_path: str | Path | None = None) -> None:
         print(f"[{experiment.name}] warning: a sweep is still in flight, these "
               f"are incomplete:\n" + leftover.rstrip(), file=sys.stderr)
 
-    mirror = experiment.results_dir / _CLUSTER_MIRROR
+    mirror = experiment.results_dir / _CLUSTER_MIRROR / cfg.name
     mirror.mkdir(parents=True, exist_ok=True)
     proc = _run([
         "rsync", "-az", "--delete", f"--exclude=/{_LOCAL_MIRROR}/",
@@ -718,7 +757,9 @@ def fetch(experiment, *, config_path: str | Path | None = None) -> None:
         raise SystemExit(f"[{experiment.name}] no results at {remote} yet")
 
 
-def push(experiment, *, config_path: str | Path | None = None) -> None:
+def push(
+    experiment, *, config_path: str | Path | None = None, cluster: str | None = None
+) -> None:
     """Mirror the local databases into ``local/`` in the cluster's results.
 
     Each push replaces that copy, so runs deleted here leave the cluster too,
@@ -728,11 +769,12 @@ def push(experiment, *, config_path: str | Path | None = None) -> None:
     Args:
         experiment: The experiment to push.
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The cluster to use, defaulting to the config's default.
 
     Raises:
         SystemExit: If there is no local database yet, or rsync fails.
     """
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     if not any(experiment.results_dir.glob("*.db")):
         raise SystemExit(
             f"[{experiment.name}] no local database in {experiment.results_dir}"
@@ -755,6 +797,7 @@ def delete_runs(
     run_ids: Sequence[str],
     *,
     config_path: str | Path | None = None,
+    cluster: str | None = None,
 ) -> int:
     """Remove stored runs from every database in the cluster's results.
 
@@ -766,13 +809,14 @@ def delete_runs(
         component: The component whose table to delete from.
         run_ids: The run ids to remove.
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The cluster to use, defaulting to the config's default.
 
     Returns:
         The number of distinct runs actually deleted.
     """
     if not run_ids:
         return 0
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     remote = f"{_remote_root(cfg)}/results/{experiment.name}"
     out = _ssh_script(
         cfg, _remote_dir() / "delete_runs.sh", remote, component, *run_ids
@@ -780,7 +824,9 @@ def delete_runs(
     return int(_field(out, "REMOVED") or 0)
 
 
-def wipe(*, label: str, config_path: str | Path | None = None) -> None:
+def wipe(
+    *, label: str, config_path: str | Path | None = None, cluster: str | None = None
+) -> None:
     """Remove an experiment's shared results dir on the cluster.
 
     Every commit's snapshot symlinks its ``results/`` to this one shared
@@ -792,8 +838,9 @@ def wipe(*, label: str, config_path: str | Path | None = None) -> None:
         label: The experiment name.
         config_path: The ``cluster.toml`` to read, defaulting to the repo
             root's.
+        cluster: The cluster to use, defaulting to the config's default.
     """
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     remote_results = f"{_remote_root(cfg)}/results/{label}"
     if not _ssh(cfg, f"test -d {shlex.quote(remote_results)} && echo yes",
                 check=False).strip():
@@ -824,8 +871,8 @@ def is_queued(*, label: str, config_path: str | Path | None = None) -> bool:
         SystemExit: If nothing has been dispatched, or the login node can't
             be reached.
     """
-    cfg = load_config(config_path)
     state = _require_state(label)
+    cfg = load_config(config_path, state["cluster"])
     ids = ",".join(v for v in state.get("jobs", {}).values() if v)
     if not ids:
         raise SystemExit(f"[{label}] no job ids recorded")
@@ -835,15 +882,19 @@ def is_queued(*, label: str, config_path: str | Path | None = None) -> bool:
 
 
 def report_resources(
-    experiment: Experiment, *, config_path: str | Path | None = None
+    experiment: Experiment,
+    *,
+    config_path: str | Path | None = None,
+    cluster: str | None = None,
 ) -> None:
     """Report what this experiment's jobs would request, without the cluster.
 
     Args:
         experiment: The experiment to report on.
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The cluster to use, defaulting to the config's default.
     """
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     resources = resources_for(cfg, experiment)
     mps = ", mps" if _uses_mps(resources) else ""
     flags = " ".join(_sbatch_flags(cfg, resources))
@@ -857,8 +908,8 @@ def status(*, label: str, config_path: str | Path | None = None) -> None:
         label: The experiment name.
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
     """
-    cfg = load_config(config_path)
     state = _require_state(label)
+    cfg = load_config(config_path, state["cluster"])
     ids = ",".join(v for v in state.get("jobs", {}).values() if v)
     if not ids:
         raise SystemExit(f"[{label}] no job ids recorded")
@@ -894,8 +945,8 @@ def logs(
         task: An array task index. Given one, print that task's log rather than
             listing the fetched files.
     """
-    cfg = load_config(config_path)
     state = _require_state(label)
+    cfg = load_config(config_path, state["cluster"])
     dest = repo_root() / ".cluster" / "logs" / label
     dest.mkdir(parents=True, exist_ok=True)
 
@@ -917,7 +968,9 @@ def logs(
     print(matches[0].read_text(), end="")
 
 
-def setup(*, config_path: str | Path | None = None) -> None:
+def setup(
+    *, config_path: str | Path | None = None, cluster: str | None = None
+) -> None:
     """Provision the cluster: bare repo, uv, and both shared venvs.
 
     Safe to re-run, and worth re-running after a scratch purge. Building the
@@ -926,11 +979,12 @@ def setup(*, config_path: str | Path | None = None) -> None:
 
     Args:
         config_path: The ``cluster.toml`` to read, defaulting to the repo root's.
+        cluster: The cluster to use, defaulting to the config's default.
 
     Raises:
         SystemExit: If the working tree is dirty.
     """
-    cfg = load_config(config_path)
+    cfg = load_config(config_path, cluster)
     sha = _require_clean_tree()
     print(f"setting up {cfg.host} at {cfg.root}", file=sys.stderr)
 
