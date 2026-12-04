@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 ### Added
 
 - `Experiment.checkpointing` splits every run into chunks that resume from
@@ -80,7 +82,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 First release: declarative sweeps, sharded runs, one SQLite results database
 per component, and a CLI shared between local and SLURM execution.
 
-[Unreleased]: https://github.com/panahiparham/simple-experiments/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/panahiparham/simple-experiments/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/panahiparham/simple-experiments/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/panahiparham/simple-experiments/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/panahiparham/simple-experiments/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/panahiparham/simple-experiments/compare/v0.1.0...v0.2.0
