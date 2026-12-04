@@ -13,6 +13,7 @@ back. It never computes a run itself.
 shares; :mod:`experiment.results` is the store to read results back from.
 """
 
+from experiment.checkpoints import UNFINISHED, Resume
 from experiment.commands import run
 from experiment.design import Checkpointing, Component, Experiment, SlurmResources
 from experiment.hypers import TRACED, traced
@@ -25,13 +26,17 @@ from experiment.results import (
     load_runs,
     merge_parts,
 )
-from experiment.runner import ShardFn
+from experiment.runner import Resumable, ResumableShardFn, ShardFn
 
 __all__ = [
     "TRACED",
+    "UNFINISHED",
     "Checkpointing",
     "Component",
     "Experiment",
+    "Resumable",
+    "ResumableShardFn",
+    "Resume",
     "Run",
     "Shard",
     "ShardFn",

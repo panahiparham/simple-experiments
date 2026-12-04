@@ -36,7 +36,7 @@ from experiment.results import (
     merge_parts,
     stored_runs,
 )
-from experiment.runner import ShardFn, run_shards
+from experiment.runner import Process, run_shards
 
 __all__ = ["parse_overrides", "run"]
 
@@ -171,7 +171,7 @@ def _single_only(experiment: Experiment, args: argparse.Namespace) -> Component:
     )
 
 
-def _single(experiment: Experiment, process: ShardFn, argv: list[str]) -> None:
+def _single(experiment: Experiment, process: Process, argv: list[str]) -> None:
     """Run one seed of one component, from its base config.
 
     The component's sweep is ignored - a single run is the base config, plus
@@ -350,7 +350,7 @@ def _run_slots(experiment: Experiment, phase: Phase, part: str) -> None:
 
 
 def _run_phases(
-    experiment: Experiment, phases: list[Phase], process: ShardFn, part: str
+    experiment: Experiment, phases: list[Phase], process: Process, part: str
 ) -> tuple[int, int]:
     """Run a worker's phases in turn.
 
@@ -387,7 +387,7 @@ def _fresh_targets(
     return {c.name: sorted(stored[c.name]) for c in picked}
 
 
-def _sweep(experiment: Experiment, process: ShardFn, argv: list[str]) -> None:
+def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
     """Run every outstanding run of an experiment, across a pool of workers.
 
     The plan is built once, by whichever process the user invoked, and each
@@ -662,7 +662,7 @@ def _dispatch(
 
 def run(
     experiment: Experiment,
-    process: ShardFn,
+    process: Process,
     argv: list[str] | None = None,
 ) -> None:
     """Run the command line shared by every experiment's ``run.py``.
