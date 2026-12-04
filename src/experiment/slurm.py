@@ -50,7 +50,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -95,6 +95,7 @@ class ClusterConfig:
     user: str
     root: str
     account: str
+    checkpoints: str
     project: str
     src_dirs: list[str]
     post_sync: str
@@ -189,6 +190,7 @@ def load_config(
         user=table.get("user", ""),
         root=root,
         account=table.get("account", ""),
+        checkpoints=table.get("checkpoints", ""),
         project=data.get("project", {}).get("name") or Path(root).name,
         src_dirs=data.get("project", {}).get("src_dirs", ["src"]),
         post_sync=data.get("project", {}).get("post_sync", ""),
@@ -302,11 +304,22 @@ def _field(output: str, key: str) -> str:
     return ""
 
 
-def _remote_root(cfg: ClusterConfig) -> str:
-    key = (cfg.target, cfg.root)
+def _expanded(cfg: ClusterConfig, path: str) -> str:
+    key = (cfg.target, path)
     if key not in _ROOT_CACHE:
-        _ROOT_CACHE[key] = _ssh(cfg, f'printf "%s" "{cfg.root}"').strip()
+        _ROOT_CACHE[key] = _ssh(cfg, f'printf "%s" "{path}"').strip()
     return _ROOT_CACHE[key]
+
+
+def _remote_root(cfg: ClusterConfig) -> str:
+    return _expanded(cfg, cfg.root)
+
+
+def _remote_checkpoints(cfg: ClusterConfig) -> str:
+    """Where checkpointed jobs keep their checkpoints, ``<root>/checkpoints``
+    unless the cluster names somewhere roomier.
+    """
+    return _expanded(cfg, cfg.checkpoints or f"{cfg.root}/checkpoints")
 
 
 def _remote_dir() -> Path:
@@ -457,18 +470,20 @@ def _uses_mps(resources: dict[str, Any]) -> bool:
 
 def _job_command(  # noqa: PLR0913
     rundir: str, run_py_rel: str, venv: str, mode: str, argv: list[str],
-    *, src_dirs: list[str],
+    *, src_dirs: list[str], env: dict[str, str] | None = None,
 ) -> str:
     """The shell command one sbatch task runs.
 
     PYTHONPATH is what makes the snapshot's own source dirs win over the shared
-    venv, which deliberately has no copy of the project installed.
+    venv, which deliberately has no copy of the project installed. ``env`` adds
+    variables of its own.
     """
     parts = [f"{shlex.quote(venv)}/bin/python", shlex.quote(run_py_rel), mode]
     parts += [a if a == _TASK_ID else shlex.quote(a) for a in argv]
     pythonpath = ":".join(f"{rundir}/{d}" for d in src_dirs)
-    return (f"cd {shlex.quote(rundir)} && "
-            f"PYTHONPATH={shlex.quote(pythonpath)} " + " ".join(parts))
+    variables = {"PYTHONPATH": pythonpath, **(env or {})}
+    assignments = " ".join(f"{k}={shlex.quote(v)}" for k, v in variables.items())
+    return f"cd {shlex.quote(rundir)} && {assignments} " + " ".join(parts)
 
 
 def resource_flags(resources: dict) -> list[str]:
@@ -555,6 +570,43 @@ def _num_workers(argv: list[str]) -> tuple[int, list[str]]:
     return workers, rest
 
 
+def _chain_names(job: str, links: int) -> list[str]:
+    """The names a chain's jobs are recorded under; a lone job keeps ``job``."""
+    if links == 1:
+        return [job]
+    return [f"{job}-{link}" for link in range(1, links + 1)]
+
+
+def _without_fresh(argv: list[str]) -> list[str]:
+    return [arg for arg in argv if arg not in ("--fresh", "--yes")]
+
+
+def _submit_singles(  # noqa: PLR0913
+    cfg: ClusterConfig,
+    resources: dict[str, Any],
+    chain: int,
+    *,
+    dry_run: bool,
+    output: str,
+    wrap: Callable[[list[str]], str],
+    argv: list[str],
+) -> dict[str, str]:
+    """Submit a single run as a chain of jobs, each after the one before."""
+    jobs: dict[str, str] = {}
+    dependency: list[str] = []
+    for index, name in enumerate(_chain_names("single", chain)):
+        # Only the first link starts fresh; later ones resume its work.
+        link_argv = argv if index == 0 else _without_fresh(argv)
+        jobs[name] = _submit(cfg, _sbatch_argv(
+            cfg, resources, *dependency,
+            "--job-name=single",
+            f"--output={output}",
+            wrap=wrap(link_argv),
+        ), dry_run=dry_run)
+        dependency = [f"--dependency=afterany:{jobs[name] or f'<{name}-id>'}"]
+    return jobs
+
+
 # --- public API --------------------------------------------------------------------
 
 
@@ -573,7 +625,8 @@ def dispatch(  # noqa: PLR0913
 
     ``sweep`` becomes three chained jobs - one deciding the plan, an array
     working through it, and one merging what the array wrote - and ``single``
-    becomes a single job.
+    becomes a single job. With checkpointing, the array or single job is
+    repeated once per chunk, each waiting for the one before it.
 
     Args:
         experiment: The experiment to dispatch.
@@ -631,6 +684,15 @@ def dispatch(  # noqa: PLR0913
         raise SystemExit("build_env.sh did not report a venv")
 
     start_mps = _START_MPS if _uses_mps(resources) else ""
+    # A checkpointed experiment runs as a chain of jobs, each computing one
+    # chunk and resuming from the checkpoints the one before it left.
+    chain = experiment.checkpointing.chunks if experiment.checkpointing else 1
+    one_chunk = ["--one-chunk"] if experiment.checkpointing else []
+    env = (
+        {"EXPERIMENT_CODE": sha, "EXPERIMENT_CHECKPOINTS": _remote_checkpoints(cfg)}
+        if experiment.checkpointing
+        else None
+    )
     if mode == "sweep":
         workers, rest = _num_workers(argv)
         plan_file = f"{rundir}/plan.pickle"
@@ -650,42 +712,51 @@ def dispatch(  # noqa: PLR0913
                                "--num-workers", str(workers), *rest],
                               src_dirs=cfg.src_dirs),
         ), dry_run=dry_run)
+        jobs = {"plan": plan}
         # The filters and overrides in `rest` are baked into the plan already, so
-        # a task needs nothing beyond its own index.
-        array = _submit(cfg, _sbatch_argv(
-            cfg, resources,
-            f"--dependency=afterok:{plan or '<plan-id>'}",
-            # Slurm otherwise leaves a job whose dependency failed pending forever.
-            "--kill-on-invalid-dep=yes",
-            f"--array=0-{workers - 1}",
-            "--job-name=sweep",
-            f"--output={rundir}/logs/sweep-%A_%a.out",
-            wrap=start_mps + _job_command(
-                rundir, run_py_rel, venv_path, "sweep",
-                ["--plan", plan_file, "--worker-index", _TASK_ID],
-                src_dirs=cfg.src_dirs,
-            ),
-        ), dry_run=dry_run)
+        # a task needs nothing beyond its own index. Every array of a chain works
+        # from the same plan, so a task resumes the shards it started.
+        dependency = f"afterok:{plan or '<plan-id>'}"
+        last = ""
+        for name in _chain_names("array", chain):
+            jobs[name] = _submit(cfg, _sbatch_argv(
+                cfg, resources,
+                f"--dependency={dependency}",
+                # Slurm otherwise leaves a job whose dependency failed pending
+                # forever.
+                "--kill-on-invalid-dep=yes",
+                f"--array=0-{workers - 1}",
+                "--job-name=sweep",
+                f"--output={rundir}/logs/sweep-%A_%a.out",
+                wrap=start_mps + _job_command(
+                    rundir, run_py_rel, venv_path, "sweep",
+                    ["--plan", plan_file, "--worker-index", _TASK_ID, *one_chunk],
+                    src_dirs=cfg.src_dirs, env=env,
+                ),
+            ), dry_run=dry_run)
+            last = jobs[name] or f"<{name}-id>"
+            # A link that timed out still leaves checkpoints the next can resume.
+            dependency = f"afterany:{last}"
         merge = _submit(cfg, _sbatch_argv(
             cfg, cheap,
-            f"--dependency=afterok:{array or '<array-id>'}",
+            f"--dependency=afterok:{last}",
             "--kill-on-invalid-dep=yes",
             "--job-name=merge",
             f"--output={rundir}/logs/merge-%j.out",
             wrap=_job_command(rundir, run_py_rel, venv_path, "sweep",
                               ["--merge-only"], src_dirs=cfg.src_dirs),
         ), dry_run=dry_run)
-        jobs = {"plan": plan, "array": array, "merge": merge}
+        jobs["merge"] = merge
     else:
-        jobs = {"single": _submit(cfg, _sbatch_argv(
-            cfg, resources,
-            "--job-name=single",
-            f"--output={rundir}/logs/single-%j.out",
-            wrap=start_mps + _job_command(
-                rundir, run_py_rel, venv_path, "single", argv,
-                src_dirs=cfg.src_dirs,
+        jobs = _submit_singles(
+            cfg, resources, chain, dry_run=dry_run,
+            output=f"{rundir}/logs/single-%j.out",
+            wrap=lambda link_argv: start_mps + _job_command(
+                rundir, run_py_rel, venv_path, "single",
+                [*link_argv, *one_chunk], src_dirs=cfg.src_dirs, env=env,
             ),
-        ), dry_run=dry_run)}
+            argv=argv,
+        )
 
     if dry_run:
         _ssh(cfg, f"rm -rf {shlex.quote(rundir)}")
