@@ -159,6 +159,51 @@ run.py sweep --fresh --yes                              # every stored result
 
 With `--slurm`, the results are deleted both locally and on the cluster.
 
+### Split long runs into chunks
+
+A run longer than a cluster job's time limit can be split into chunks, each
+resuming from a checkpoint the one before it wrote:
+
+```python
+from experiment import Checkpointing, Resumable, UNFINISHED
+
+EXPERIMENT = Experiment(
+    name="quadratic_descent",
+    ...,
+    slurm=SlurmResources(time="03:00:00"),
+    checkpointing=Checkpointing(chunks=10),
+)
+
+
+def process_shard(configs, seeds, record, resume):
+    state = load(resume.directory) or start(configs, seeds)
+    state = advance(state, steps=total_steps // resume.chunks)
+    if not finished(state):
+        save(state, resume.directory)
+        return UNFINISHED
+    return results(state)
+
+
+if __name__ == "__main__":
+    run(EXPERIMENT, Resumable(process_shard))
+```
+
+Each call computes one more chunk of its shard's runs. `resume.directory` is
+the shard's own checkpoint folder, empty on the first chunk. The function
+writes whatever it needs to continue there and returns `UNFINISHED`, or returns
+the results once its runs are complete. What a checkpoint holds is up to the
+project.
+
+On a cluster, a checkpointed sweep runs its array once per chunk, and a single
+run its job, each job computing one chunk and waiting for the one before it.
+Pick `chunks` so that one chunk fits in the job's `time`. Locally, every chunk
+runs one after another in the same process.
+
+A shard's checkpoints are deleted once its results are stored. They are tied to
+the commit that wrote them, so a sweep dispatched from another commit starts
+those shards over. `checkpointing` is not part of a run's id, so turning it on
+or off never changes which runs count as done.
+
 ### Sync with the cluster
 
 `run.py sync` mirrors the cluster's results into `results/cluster/<name>/`,
@@ -221,6 +266,7 @@ post_sync = "scripts/setup_venv.sh"  # optional, run after a venv is synced
 host = "my-cluster"                  # an ssh alias that works non-interactively
 root = "$HOME/scratch/my-project"
 account = "my-slurm-account"
+checkpoints = "$SCRATCH/my-project"  # optional, defaults to <root>/checkpoints
 
 [venvs]
 cpu = []
@@ -287,6 +333,10 @@ and a venv that is already up to date runs nothing.
 asks for a GPU. The shards a worker runs in parallel (`parallel_shards`) then
 share the GPU through it and run their kernels at the same time, instead of
 taking turns. Each job gets its own server, which stops when the job ends.
+
+`checkpoints` is where checkpointed experiments keep their checkpoints between
+jobs. They can be large, so it may name scratch space; like `root`, it may use
+variables the cluster's shell expands.
 
 `run.py status --slurm` also prints the venv, MPS use and sbatch flags an
 experiment's jobs would get. It reads only `cluster.toml`, so it needs neither
