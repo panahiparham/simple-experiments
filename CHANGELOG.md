@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+### Added
+
+- `Experiment.checkpointing` splits every run into chunks that resume from
+  checkpoints. Its shard function is wrapped in `Resumable`, is handed a
+  `Resume` with the shard's checkpoint folder, and returns `UNFINISHED` until
+  its runs are complete (#32).
+- A checkpointed sweep or single run is dispatched as a chain of jobs, one per
+  chunk (#32).
+- `[clusters.<name>] checkpoints` sets where a cluster keeps checkpoints (#32).
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
