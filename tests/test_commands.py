@@ -23,8 +23,10 @@ import pytest
 import experiment as experiment_package
 from experiment.commands import _split_cluster_flags, parse_overrides, run
 from experiment.design import Component, Experiment, SlurmResources
-from experiment.plan import Phase, Shard
+from experiment.plan import Phase, Shard, plan_experiment
 from experiment.results import (
+    ResultWriter,
+    _part_path,
     completed,
     load_metric,
     load_runs,
@@ -837,3 +839,33 @@ def test_one_chunk_reaches_a_workers_parallel_slots(chunked_run_py, tmp_path):
 
     assert "4 run(s), 0 done, 4 pending" in after_one
     assert "4 run(s), 4 done, 0 pending" in invoke(chunked_run_py, "status")
+
+
+# --- merging only what was run ----------------------------------------------------
+
+
+def parts_in_flight(experiment, component):
+    """Store a component's runs in a part, as another sweep still writing does."""
+    with ResultWriter(experiment, "9") as writer:
+        for shard in plan_experiment(experiment, components=[component]):
+            writer.save(shard, process(shard.configs, shard.seeds, {}))
+    return _part_path(experiment, component, "9")
+
+
+def test_a_single_run_merges_only_its_own_component(experiment):
+    """Another sweep may still be writing the other components' parts."""
+    in_flight = parts_in_flight(experiment, "b")
+
+    run(experiment, process, ["single", "--component", "a"])
+
+    assert in_flight.exists()
+
+
+def test_a_sweep_of_some_components_merges_only_those(experiment):
+    """A sweep scoped to one component leaves another's parts in place."""
+    in_flight = parts_in_flight(experiment, "b")
+
+    run(experiment, process, ["sweep", "--component", "a"])
+
+    assert in_flight.exists()
+    assert completed(experiment)["a"] != set()

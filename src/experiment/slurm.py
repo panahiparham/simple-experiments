@@ -570,6 +570,24 @@ def _num_workers(argv: list[str]) -> tuple[int, list[str]]:
     return workers, rest
 
 
+def _component_args(argv: list[str]) -> list[str]:
+    """The ``--component`` filter in a sweep's argv, as it was given."""
+    picked: list[str] = []
+    taking = False
+    for arg in argv:
+        if arg.startswith("--component="):
+            picked.append(arg)
+            taking = False
+        elif arg == "--component":
+            picked.append(arg)
+            taking = True
+        elif taking and not arg.startswith("-"):
+            picked.append(arg)
+        else:
+            taking = False
+    return picked
+
+
 def _chain_names(job: str, links: int) -> list[str]:
     """The names a chain's jobs are recorded under; a lone job keeps ``job``."""
     if links == 1:
@@ -743,8 +761,11 @@ def dispatch(  # noqa: PLR0913
             "--kill-on-invalid-dep=yes",
             "--job-name=merge",
             f"--output={rundir}/logs/merge-%j.out",
+            # Only the components this sweep planned, so it never merges
+            # another sweep's parts while that sweep is still writing them.
             wrap=_job_command(rundir, run_py_rel, venv_path, "sweep",
-                              ["--merge-only"], src_dirs=cfg.src_dirs),
+                              ["--merge-only", *_component_args(rest)],
+                              src_dirs=cfg.src_dirs),
         ), dry_run=dry_run)
         jobs["merge"] = merge
     else:

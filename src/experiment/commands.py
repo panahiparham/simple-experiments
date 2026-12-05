@@ -202,7 +202,7 @@ def _single(experiment: Experiment, process: Process, argv: list[str]) -> None:
         return
 
     saved = run_shards(experiment, shards, process, one_chunk=args.one_chunk)
-    merge_parts(experiment)
+    merge_parts(experiment, [only.name])
     print(f"{label} stored {saved} run(s) for seed {args.seed}")
 
 
@@ -422,7 +422,8 @@ def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
     args = _sweep_parser().parse_args(argv)
 
     if args.merge_only:
-        print(f"[{experiment.name}] merged {merge_parts(experiment)} run(s)")
+        merged = merge_parts(experiment, args.component)
+        print(f"[{experiment.name}] merged {merged} run(s)")
         return
 
     if args.plan is not None:
@@ -495,7 +496,7 @@ def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
         finally:
             plan_path.unlink(missing_ok=True)
 
-    merged = merge_parts(experiment)
+    merged = merge_parts(experiment, args.component)
     print(f"[{experiment.name}] stored {merged} run(s)")
 
 

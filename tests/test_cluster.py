@@ -1275,3 +1275,36 @@ def test_a_dispatch_without_checkpointing_runs_each_run_in_one_go(
     assert job_names(out) == ["plan", "sweep", "merge"]
     assert "--one-chunk" not in out
     assert "EXPERIMENT_CODE" not in out
+
+
+def test_a_sweeps_merge_job_merges_only_the_components_it_planned(
+    cluster, repo, capsys
+):
+    """Another chain may be writing other components' parts at the time."""
+    cluster()
+
+    slurm.dispatch(
+        experiment=experiment_at(repo / "results"),
+        run_py=repo / "run.py",
+        mode="sweep",
+        argv=["--num-workers", "2", "--component", "a", "--fresh", "--yes"],
+        dry_run=True,
+    )
+
+    merge = submitted(capsys.readouterr().out)[-1]
+    assert "--merge-only --component a" in merge
+    assert "--fresh" not in merge
+
+
+def test_an_unscoped_sweep_merges_the_components_its_code_declares(
+    cluster, repo, capsys
+):
+    """Without --component the merge job names none, and so merges what the
+    dispatched experiment declares rather than every part on disk.
+    """
+    cluster()
+
+    dispatch_sweep(repo, 2)
+
+    merge = submitted(capsys.readouterr().out)[-1]
+    assert merge.rstrip("'\"").endswith("--merge-only")
