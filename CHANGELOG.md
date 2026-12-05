@@ -17,6 +17,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
   chunk (#32).
 - `[clusters.<name>] checkpoints` sets where a cluster keeps checkpoints (#32).
 
+### Fixed
+
+- A merge takes only the components its single run or sweep covered, by
+  default those the experiment declares, instead of every part on disk. A
+  sweep dispatched for one component no longer loses runs when another
+  sweep's merge runs while it is writing (#32).
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
