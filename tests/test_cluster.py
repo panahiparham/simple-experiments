@@ -1308,3 +1308,96 @@ def test_an_unscoped_sweep_merges_the_components_its_code_declares(
 
     merge = submitted(capsys.readouterr().out)[-1]
     assert merge.rstrip("'\"").endswith("--merge-only")
+
+
+# --- one chain per component --------------------------------------------------------
+
+
+@pytest.fixture
+def fake_squeue(tmp_path, monkeypatch):
+    def install(*lines: str) -> None:
+        bin_dir = tmp_path / "squeue-bin"
+        bin_dir.mkdir(exist_ok=True)
+        squeue = bin_dir / "squeue"
+        body = "".join(f"echo '{line}'\n" for line in lines)
+        squeue.write_text(f"#!/bin/sh\n{body}")
+        squeue.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    return install
+
+
+def two_components(repo: Path) -> Experiment:
+    return Experiment(
+        name="toy",
+        components=[
+            Component(name="a", config=None, seeds=[0]),
+            Component(name="b", config=None, seeds=[0]),
+        ],
+        results_dir=repo / "results",
+    )
+
+
+def dispatch_components(repo: Path, *argv: str) -> None:
+    slurm.dispatch(
+        experiment=two_components(repo),
+        run_py=repo / "run.py",
+        mode="sweep",
+        argv=["--num-workers", "1", *argv],
+        dry_run=True,
+    )
+
+
+def test_every_job_is_tagged_with_the_components_it_covers(cluster, repo, capsys):
+    """The tags are how a later dispatch tells which components are busy."""
+    cluster()
+
+    dispatch_components(repo, "--component", "b")
+
+    jobs = submitted(capsys.readouterr().out)
+    assert all("--comment=toy:b" in job for job in jobs)
+
+
+def test_a_dispatch_without_components_covers_every_declared_one(
+    cluster, repo, capsys
+):
+    cluster()
+
+    dispatch_components(repo)
+
+    assert "--comment=toy:a,b" in submitted(capsys.readouterr().out)[0]
+
+
+def test_a_component_with_running_jobs_cannot_be_dispatched_again(
+    cluster, repo, fake_squeue
+):
+    """A second chain would plan the same runs and merge the first's parts."""
+    cluster()
+    fake_squeue("11480_[0-1] toy:a", "11484 toy:a")
+
+    with pytest.raises(SystemExit, match=r"\['a'\].*11480_\[0-1\], 11484"):
+        dispatch_components(repo)
+
+
+def test_another_component_can_be_dispatched_while_one_runs(
+    cluster, repo, fake_squeue, capsys
+):
+    """New components can join an experiment whose other chains are running."""
+    cluster()
+    fake_squeue("11480 toy:a")
+
+    dispatch_components(repo, "--component", "b")
+
+    assert job_names(capsys.readouterr().out) == ["plan", "sweep", "merge"]
+
+
+def test_another_experiments_running_jobs_do_not_block_a_dispatch(
+    cluster, repo, fake_squeue, capsys
+):
+    """Component names repeat across experiments, so tags name the experiment."""
+    cluster()
+    fake_squeue("11480 other:a", "11481 (null)")
+
+    dispatch_components(repo, "--component", "a")
+
+    assert job_names(capsys.readouterr().out) == ["plan", "sweep", "merge"]

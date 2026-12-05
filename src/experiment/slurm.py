@@ -515,14 +515,15 @@ def resource_flags(resources: dict) -> list[str]:
 
 
 def _sbatch_flags(cfg: ClusterConfig, resources: dict[str, Any]) -> list[str]:
-    """The account and resource flags a job is submitted with."""
+    """The account and resource flags a job is submitted with, and its tag."""
     account = resources.get("account", cfg.account)
     if not account:
         raise SystemExit(
             f"no Slurm account set in {cfg.path} - setup_cluster.py reports the "
             "candidates it finds on the cluster"
         )
-    return [f"--account={account}", *resource_flags(resources)]
+    tag = [f"--comment={resources['comment']}"] if "comment" in resources else []
+    return [f"--account={account}", *resource_flags(resources), *tag]
 
 
 def _sbatch_argv(
@@ -586,6 +587,57 @@ def _component_args(argv: list[str]) -> list[str]:
         else:
             taking = False
     return picked
+
+
+def _component_names(experiment: Experiment, argv: list[str]) -> list[str]:
+    """The components a dispatch covers: those named, or else all it declares."""
+    names = [
+        name
+        for arg in _component_args(argv)
+        for name in [arg.split("=", 1)[1] if arg.startswith("--component=") else arg]
+        if name != "--component"
+    ]
+    return names or [component.name for component in experiment.components]
+
+
+def _tag(label: str, components: list[str]) -> str:
+    """What a job's Slurm comment says: its experiment and the components it covers."""
+    return f"{label}:{','.join(components)}"
+
+
+def _running_components(cfg: ClusterConfig, label: str) -> dict[str, list[str]]:
+    """Each component of ``label`` that a queued or running job covers, with
+    those jobs' ids, read from the tags dispatch gives every job.
+    """
+    out = _ssh(cfg, 'squeue -u "$USER" -h -o "%i %k" 2>/dev/null || true',
+               check=False)
+    running: dict[str, list[str]] = {}
+    for line in out.splitlines():
+        job, _, tag = line.strip().partition(" ")
+        name, _, components = tag.partition(":")
+        if name != label:
+            continue
+        for component in components.split(","):
+            running.setdefault(component, []).append(job)
+    return running
+
+
+def _idle_components(
+    cfg: ClusterConfig, experiment: Experiment, argv: list[str]
+) -> list[str]:
+    """The components a dispatch covers, none of which may still be running."""
+    label = experiment.name
+    components = _component_names(experiment, argv)
+    running = _running_components(cfg, label)
+    busy = sorted(set(components) & running.keys())
+    if busy:
+        jobs = sorted({job for name in busy for job in running[name]})
+        raise SystemExit(
+            f"[{label}] component(s) {busy} still have jobs queued or running "
+            f"({', '.join(jobs)}); wait for them to finish, or dispatch other "
+            "components with --component"
+        )
+    return components
 
 
 def _chain_names(job: str, links: int) -> list[str]:
@@ -658,15 +710,22 @@ def dispatch(  # noqa: PLR0913
             included, instead of requiring it to be clean.
 
     Raises:
-        SystemExit: If the working tree is dirty without ``wip``, or ``sweep`` is
-            missing ``--num-workers``.
+        SystemExit: If the working tree is dirty without ``wip``, ``sweep`` is
+            missing ``--num-workers``, or a component it covers still has jobs
+            queued or running from an earlier dispatch.
     """
     label = experiment.name
     cfg = load_config(config_path, cluster)
     if mode not in ("sweep", "single"):
         raise SystemExit(f"[{label}] mode {mode!r} cannot be dispatched to the cluster")
 
-    resources = resources_for(cfg, experiment)
+    # One chain at a time per component: two would plan the same runs and
+    # merge each other's parts.
+    components = _idle_components(cfg, experiment, argv)
+
+    resources = {
+        **resources_for(cfg, experiment), "comment": _tag(label, components)
+    }
     venv = venv_name(resources)
     sha = _snapshot_worktree() if wip else _require_clean_tree()
     runid = f"{label}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{sha[:7]}"
