@@ -807,17 +807,20 @@ def chunked_run_py(tmp_path) -> Path:
     return script
 
 
-def test_a_local_checkpointed_sweep_runs_every_chunk(chunked_run_py):
-    """Without a cluster chain, a sweep computes every chunk itself."""
+def test_a_local_checkpointed_sweep_runs_each_run_in_one_go(chunked_run_py):
+    """Without a cluster chain, a sweep computes each run as one chunk."""
     invoke(chunked_run_py, "sweep", "--num-workers", "2")
 
     assert "4 run(s), 4 done, 0 pending" in invoke(chunked_run_py, "status")
 
 
-def test_a_one_chunk_single_leaves_its_run_unfinished(chunked_run_py):
+def test_a_one_chunk_single_leaves_its_run_unfinished(
+    chunked_run_py, tmp_path, monkeypatch
+):
     """A cluster job of a chain computes one chunk and leaves the rest to the
     next job, so a run of two chunks is stored by the second single.
     """
+    monkeypatch.setenv("EXPERIMENT_CHECKPOINTS", str(tmp_path / "checkpoints"))
     first = invoke(chunked_run_py, "single", "--component", "a", "--one-chunk")
     second = invoke(chunked_run_py, "single", "--component", "a", "--one-chunk")
 
@@ -825,10 +828,13 @@ def test_a_one_chunk_single_leaves_its_run_unfinished(chunked_run_py):
     assert "stored 1 run(s)" in second
 
 
-def test_one_chunk_reaches_a_workers_parallel_slots(chunked_run_py, tmp_path):
+def test_one_chunk_reaches_a_workers_parallel_slots(
+    chunked_run_py, tmp_path, monkeypatch
+):
     """Slots run in processes of their own, which must also stop after one
-    chunk, or a chain's first job would do every chunk.
+    chunk, or a chain's first job would compute its runs in one go.
     """
+    monkeypatch.setenv("EXPERIMENT_CHECKPOINTS", str(tmp_path / "checkpoints"))
     plan = tmp_path / "plan.pickle"
     invoke(chunked_run_py, "sweep", "--write-plan", str(plan), "--num-workers", "1")
     worker = ["sweep", "--plan", str(plan), "--worker-index", "0", "--one-chunk"]

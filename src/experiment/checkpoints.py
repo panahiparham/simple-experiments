@@ -5,9 +5,9 @@ which records the code that wrote the checkpoints. What a checkpoint holds, and
 how it is laid out, is the project's business: the harness hands the folder to
 the shard function and only ever deletes it.
 
-Folders live under ``$EXPERIMENT_CHECKPOINTS/<experiment>/`` when that is set,
-as it is in cluster jobs, and under the experiment's ``results/.checkpoints/``
-otherwise.
+Checkpoints exist only in cluster jobs, which set ``$EXPERIMENT_CHECKPOINTS``;
+folders live under ``$EXPERIMENT_CHECKPOINTS/<experiment>/``. Locally, a
+checkpointed run is computed in one go and keeps no checkpoint.
 """
 
 from __future__ import annotations
@@ -55,9 +55,12 @@ UNFINISHED = Unfinished()
 
 def _root(experiment: Experiment) -> Path:
     configured = os.environ.get("EXPERIMENT_CHECKPOINTS")
-    if configured:
-        return Path(configured) / experiment.name
-    return experiment.results_dir / ".checkpoints"
+    if not configured:
+        raise ValueError(
+            "EXPERIMENT_CHECKPOINTS is not set; checkpoints are kept only by "
+            "cluster jobs, which set it"
+        )
+    return Path(configured) / experiment.name
 
 
 def _directory(experiment: Experiment, shard: Shard) -> Path:

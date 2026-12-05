@@ -9,12 +9,14 @@ sides meet.
 from __future__ import annotations
 
 import dataclasses
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from experiment import checkpoints
-from experiment.checkpoints import UNFINISHED, Resume, Unfinished
-from experiment.design import Checkpointing, Experiment
+from experiment.checkpoints import Resume, Unfinished
+from experiment.design import Experiment
 from experiment.plan import Shard
 from experiment.results import ResultWriter, completed
 
@@ -69,8 +71,9 @@ def run_shards(
     Results are written and committed a shard at a time, so a run that is
     interrupted keeps everything its finished shards produced.
 
-    With checkpointing, a shard whose runs are already stored is skipped, and
-    a shard's checkpoints are deleted once its results are stored.
+    A checkpointed experiment's shards are computed in one go, as a single
+    chunk with a scratch folder that is deleted afterwards, unless
+    ``one_chunk`` makes this a cluster job of a chain.
 
     Args:
         experiment: The experiment the shards belong to.
@@ -78,8 +81,10 @@ def run_shards(
         process: The project's shard function, wrapped in :class:`Resumable`
             exactly when the experiment has checkpointing.
         part: Names the part this worker writes to.
-        one_chunk: With checkpointing, compute only one more chunk of each
-            shard, as a cluster job of a chain does, rather than every chunk.
+        one_chunk: With checkpointing, compute one more of each shard's chunks
+            from its checkpoint, as a cluster job of a chain does. Shards
+            whose runs are already stored are skipped, and a shard's
+            checkpoints are deleted once its results are stored.
 
     Returns:
         The number of runs stored.
@@ -87,11 +92,17 @@ def run_shards(
     Raises:
         ValueError: If ``process`` is not wrapped in :class:`Resumable` exactly
             when the experiment has checkpointing, does not return one result
-            per run, or leaves a shard unfinished after every one of its
-            chunks.
+            per run, or returns ``UNFINISHED`` from a shard computed in one go.
     """
     if isinstance(process, Resumable):
-        return _resume_shards(experiment, shards, process, part, one_chunk)
+        if experiment.checkpointing is None:
+            raise ValueError(
+                f"experiment {experiment.name!r} has no checkpointing, so its "
+                "shard function must not be wrapped in Resumable"
+            )
+        if one_chunk:
+            return _advance_shards(experiment, shards, process, part)
+        return _run_in_one_go(experiment, shards, process, part)
     if experiment.checkpointing is not None:
         raise ValueError(
             f"experiment {experiment.name!r} has checkpointing, so its shard "
@@ -107,20 +118,33 @@ def run_shards(
     return saved
 
 
-def _resume_shards(
-    experiment: Experiment,
-    shards: Sequence[Shard],
-    process: Resumable,
-    part: str,
-    one_chunk: bool,
+def _run_in_one_go(
+    experiment: Experiment, shards: Sequence[Shard], process: Resumable, part: str
 ):
-    """Advance each shard by its chunks, storing those that finish."""
+    """Compute each shard as one chunk, keeping no checkpoint."""
+    saved = 0
+    with ResultWriter(experiment, part) as writer:
+        for shard in shards:
+            record = experiment.component(shard.component).record
+            with tempfile.TemporaryDirectory(prefix="experiment-chunk-") as scratch:
+                resume = Resume(Path(scratch), chunks=1)
+                results = process.process(shard.configs, shard.seeds, record, resume)
+            if isinstance(results, Unfinished):
+                raise ValueError(
+                    f"shard of component {shard.component!r} is unfinished after "
+                    "its only chunk"
+                )
+            saved += writer.save(shard, list(results))
+    return saved
+
+
+def _advance_shards(
+    experiment: Experiment, shards: Sequence[Shard], process: Resumable, part: str
+):
+    """Compute one more chunk of each shard, storing those that finish."""
     checkpointing = experiment.checkpointing
     if checkpointing is None:
-        raise ValueError(
-            f"experiment {experiment.name!r} has no checkpointing, so its shard "
-            "function must not be wrapped in Resumable"
-        )
+        raise ValueError(f"experiment {experiment.name!r} has no checkpointing")
 
     saved = 0
     done = completed(experiment)
@@ -129,32 +153,12 @@ def _resume_shards(
             if all(run.id in done[shard.component] for run in shard.runs):
                 checkpoints.discard(experiment, shard)
                 continue
-            results = _resume(experiment, checkpointing, shard, process, one_chunk)
+            record = experiment.component(shard.component).record
+            directory = checkpoints.prepare(experiment, shard)
+            resume = Resume(directory, checkpointing.chunks)
+            results = process.process(shard.configs, shard.seeds, record, resume)
             if isinstance(results, Unfinished):
                 continue
             saved += writer.save(shard, list(results))
             checkpoints.discard(experiment, shard)
     return saved
-
-
-def _resume(
-    experiment: Experiment,
-    checkpointing: Checkpointing,
-    shard: Shard,
-    process: Resumable,
-    one_chunk: bool,
-):
-    """Run a shard's chunks until it finishes, or for one chunk."""
-    record = experiment.component(shard.component).record
-    chunks = checkpointing.chunks
-    resume = Resume(checkpoints.prepare(experiment, shard), chunks)
-    for _ in range(1 if one_chunk else chunks):
-        results = process.process(shard.configs, shard.seeds, record, resume)
-        if not isinstance(results, Unfinished):
-            return results
-    if one_chunk:
-        return UNFINISHED
-    raise ValueError(
-        f"shard of component {shard.component!r} is unfinished after "
-        f"{chunks} chunk(s)"
-    )

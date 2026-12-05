@@ -39,8 +39,8 @@ class Checkpointing:
     """Split every run of an experiment into chunks, one cluster job each.
 
     On a cluster, a sweep or single run becomes a chain of ``chunks`` jobs, each
-    resuming the runs from the checkpoint the job before it left. Locally the
-    chunks run one after another in the same process. Not part of any run's
+    resuming the runs from the checkpoint the job before it left. Locally each
+    run is computed in one go and keeps no checkpoint. Not part of any run's
     identity, so turning it on or off never changes a run id.
 
     Attributes:
