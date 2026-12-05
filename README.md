@@ -196,8 +196,9 @@ project.
 
 On a cluster, a checkpointed sweep runs its array once per chunk, and a single
 run its job, each job computing one chunk and waiting for the one before it.
-Pick `chunks` so that one chunk fits in the job's `time`. Locally, every chunk
-runs one after another in the same process.
+Pick `chunks` so that one chunk fits in the job's `time`. Checkpoints are kept
+only on a cluster: locally, each shard is computed in one go, with
+`resume.chunks == 1` and a scratch folder that is deleted afterwards.
 
 A shard's checkpoints are deleted once its results are stored. They are tied to
 the commit that wrote them, so a sweep dispatched from another commit starts
@@ -308,7 +309,14 @@ exactly one commit (`git archive`, no working checkout), so a queued job's
 code can never change underneath it, and a shared venv is re-synced only
 when `uv.lock` moves. A cluster sweep runs as three chained jobs: one
 deciding the plan, an array working through it, and one merging what the
-array wrote.
+array wrote. The merge takes only the components the sweep covered.
+
+Each component runs under one dispatch at a time. A dispatch is refused while
+any of its components, those named with `--component` or else every component
+the experiment declares, still has jobs queued or running from an earlier one.
+To add a component to an experiment that is running, dispatch it alone with
+`--component`. Jobs carry `<experiment>:<components>` as their Slurm comment,
+which is how dispatch tells.
 
 A dispatch requires a clean working tree. `--wip` dispatches the working
 tree as it is instead, including uncommitted and untracked files but not

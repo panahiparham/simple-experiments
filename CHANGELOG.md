@@ -14,8 +14,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
   `Resume` with the shard's checkpoint folder, and returns `UNFINISHED` until
   its runs are complete (#32).
 - A checkpointed sweep or single run is dispatched as a chain of jobs, one per
-  chunk (#32).
+  chunk. Locally, checkpointed runs are computed in one go and keep no
+  checkpoints (#32).
 - `[clusters.<name>] checkpoints` sets where a cluster keeps checkpoints (#32).
+
+### Changed
+
+- A dispatch is refused while a component it covers still has jobs queued or
+  running from an earlier dispatch; jobs carry `<experiment>:<components>` as
+  their Slurm comment (#32).
 
 ### Fixed
 
