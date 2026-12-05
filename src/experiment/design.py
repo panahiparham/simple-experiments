@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypedDict
 
-__all__ = ["Component", "Experiment", "SlurmResources"]
+__all__ = ["Checkpointing", "Component", "Experiment", "SlurmResources"]
 
 
 class SlurmResources(TypedDict, total=False):
@@ -32,6 +32,26 @@ class SlurmResources(TypedDict, total=False):
     gpus: int
     mps: bool
     account: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Checkpointing:
+    """Split every run of an experiment into chunks, one cluster job each.
+
+    On a cluster, a sweep or single run becomes a chain of ``chunks`` jobs, each
+    resuming the runs from the checkpoint the job before it left. Locally each
+    run is computed in one go and keeps no checkpoint. Not part of any run's
+    identity, so turning it on or off never changes a run id.
+
+    Attributes:
+        chunks: How many chunks each run is split into.
+    """
+
+    chunks: int
+
+    def __post_init__(self) -> None:
+        if self.chunks < 1:
+            raise ValueError(f"checkpointing needs at least 1 chunk; got {self.chunks}")
 
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -125,6 +145,8 @@ class Experiment:
             cluster config's ``[slurm]`` defaults.
         cluster: The cluster to use when ``--cluster`` names none, in place of
             the cluster config's default.
+        checkpointing: Splits every run into chunks that resume from
+            checkpoints, or ``None`` to compute each run in one go.
     """
 
     name: str
@@ -132,6 +154,7 @@ class Experiment:
     results_dir: Path
     slurm: SlurmResources = dataclasses.field(default_factory=SlurmResources)
     cluster: str | None = None
+    checkpointing: Checkpointing | None = None
 
     def __post_init__(self) -> None:
         _require_identifier(self.name, "experiment")

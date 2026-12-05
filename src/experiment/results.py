@@ -474,7 +474,9 @@ class ResultWriter:
         return self._conns[component]
 
 
-def merge_parts(experiment: Experiment) -> int:
+def merge_parts(
+    experiment: Experiment, components: Sequence[str] | None = None
+) -> int:
     """Merge a sweep's per-worker parts into each component's database.
 
     Idempotent, and meant to run in a single process once a sweep's workers
@@ -483,16 +485,29 @@ def merge_parts(experiment: Experiment) -> int:
     so a failure part-way leaves the results where they are rather than losing
     them.
 
+    Only the given components are merged, so a sweep never takes the parts of
+    another sweep, of other components, that is still writing them.
+
     Args:
         experiment: The experiment whose parts to merge.
+        components: The components to merge, or ``None`` for every component
+            the experiment declares.
 
     Returns:
         The number of runs newly merged in.
     """
+    names = (
+        [component.name for component in experiment.components]
+        if components is None
+        else list(components)
+    )
     directory = _parts_dir(experiment)
     merged = 0
-    for folder in sorted(p for p in directory.glob("*") if p.is_dir()):
-        merged += _merge_component(experiment, folder.name)
+    for name in sorted(names):
+        folder = directory / name
+        if not folder.is_dir():
+            continue
+        merged += _merge_component(experiment, name)
         if not any(folder.iterdir()):
             folder.rmdir()
     if directory.is_dir() and not any(directory.iterdir()):

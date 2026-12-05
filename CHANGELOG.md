@@ -7,6 +7,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
+### Added
+
+- `Experiment.checkpointing` splits every run into chunks that resume from
+  checkpoints. Its shard function is wrapped in `Resumable`, is handed a
+  `Resume` with the shard's checkpoint folder, and returns `UNFINISHED` until
+  its runs are complete (#32).
+- A checkpointed sweep or single run is dispatched as a chain of jobs, one per
+  chunk. Locally, checkpointed runs are computed in one go and keep no
+  checkpoints (#32).
+- `[clusters.<name>] checkpoints` sets where a cluster keeps checkpoints (#32).
+
+### Changed
+
+- A dispatch is refused while a component it covers still has jobs queued or
+  running from an earlier dispatch; jobs carry `<experiment>:<components>` as
+  their Slurm comment (#32).
+
+### Fixed
+
+- A merge takes only the components its single run or sweep covered, by
+  default those the experiment declares, instead of every part on disk. A
+  sweep dispatched for one component no longer loses runs when another
+  sweep's merge runs while it is writing (#32).
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
@@ -56,7 +82,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 First release: declarative sweeps, sharded runs, one SQLite results database
 per component, and a CLI shared between local and SLURM execution.
 
-[Unreleased]: https://github.com/panahiparham/simple-experiments/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/panahiparham/simple-experiments/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/panahiparham/simple-experiments/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/panahiparham/simple-experiments/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/panahiparham/simple-experiments/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/panahiparham/simple-experiments/compare/v0.1.0...v0.2.0

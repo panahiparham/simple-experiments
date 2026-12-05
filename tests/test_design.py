@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from experiment.design import Component, Experiment, SlurmResources
+from experiment.design import Checkpointing, Component, Experiment, SlurmResources
 from experiment.plan import component_runs
 
 NOT_IDENTIFIERS = [
@@ -133,3 +133,24 @@ def test_known_slurm_keys_are_kept():
     slurm = SlurmResources(time="1:00:00", gpus=1, mps=True, account="def-a")
 
     assert slurm_experiment(slurm).slurm == slurm
+
+
+# --- checkpointing ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("chunks", [0, -1])
+def test_checkpointing_with_fewer_than_one_chunk_is_rejected(chunks):
+    """A run cannot be split into no chunks."""
+    with pytest.raises(ValueError, match="at least 1 chunk"):
+        Checkpointing(chunks=chunks)
+
+
+def test_an_experiment_computes_each_run_in_one_go_by_default():
+    """Checkpointing is opt-in, so existing experiments keep today's behaviour."""
+    experiment = Experiment(
+        name="toy",
+        components=[Component(name="a", config=None)],
+        results_dir=Path("results"),
+    )
+
+    assert experiment.checkpointing is None

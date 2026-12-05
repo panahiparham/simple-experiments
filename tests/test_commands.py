@@ -23,8 +23,10 @@ import pytest
 import experiment as experiment_package
 from experiment.commands import _split_cluster_flags, parse_overrides, run
 from experiment.design import Component, Experiment, SlurmResources
-from experiment.plan import Phase, Shard
+from experiment.plan import Phase, Shard, plan_experiment
 from experiment.results import (
+    ResultWriter,
+    _part_path,
     completed,
     load_metric,
     load_runs,
@@ -752,3 +754,124 @@ def test_a_failing_slot_keeps_its_siblings_results(
     monkeypatch.setenv("FAIL_SEED", "1")
     assert attempt(slotted_run_py, "sweep").returncode != 0
     assert "4 run(s), 2 done, 2 pending" in invoke(slotted_run_py, "status")
+
+
+# --- checkpointing --------------------------------------------------------------
+
+
+CHUNKED_RUN_PY = '''\
+import dataclasses
+from pathlib import Path
+
+import numpy as np
+
+from experiment.checkpoints import UNFINISHED
+from experiment.commands import run
+from experiment.design import Checkpointing, Component, Experiment
+from experiment.runner import Resumable
+
+
+@dataclasses.dataclass(frozen=True)
+class Cfg:
+    LR: float = 1e-3
+
+
+def process(configs, seeds, record, resume):
+    done_file = resume.directory / "done"
+    done = int(done_file.read_text()) + 1 if done_file.exists() else 1
+    if done < resume.chunks:
+        done_file.write_text(str(done))
+        return UNFINISHED
+    return [{"reward": (np.arange(2), np.arange(2.0) + s)} for s in seeds]
+
+
+EXPERIMENT = Experiment(
+    name="toy",
+    results_dir=Path(__file__).parent / "results",
+    components=[
+        Component(name="a", config=Cfg(), seeds=[0, 1, 2, 3], shard_size=1,
+                  parallel_shards=2),
+    ],
+    checkpointing=Checkpointing(chunks=2),
+)
+
+if __name__ == "__main__":
+    run(EXPERIMENT, Resumable(process))
+'''
+
+
+@pytest.fixture
+def chunked_run_py(tmp_path) -> Path:
+    script = tmp_path / "run.py"
+    script.write_text(textwrap.dedent(CHUNKED_RUN_PY))
+    return script
+
+
+def test_a_local_checkpointed_sweep_runs_each_run_in_one_go(chunked_run_py):
+    """Without a cluster chain, a sweep computes each run as one chunk."""
+    invoke(chunked_run_py, "sweep", "--num-workers", "2")
+
+    assert "4 run(s), 4 done, 0 pending" in invoke(chunked_run_py, "status")
+
+
+def test_a_one_chunk_single_leaves_its_run_unfinished(
+    chunked_run_py, tmp_path, monkeypatch
+):
+    """A cluster job of a chain computes one chunk and leaves the rest to the
+    next job, so a run of two chunks is stored by the second single.
+    """
+    monkeypatch.setenv("EXPERIMENT_CHECKPOINTS", str(tmp_path / "checkpoints"))
+    first = invoke(chunked_run_py, "single", "--component", "a", "--one-chunk")
+    second = invoke(chunked_run_py, "single", "--component", "a", "--one-chunk")
+
+    assert "stored 0 run(s)" in first
+    assert "stored 1 run(s)" in second
+
+
+def test_one_chunk_reaches_a_workers_parallel_slots(
+    chunked_run_py, tmp_path, monkeypatch
+):
+    """Slots run in processes of their own, which must also stop after one
+    chunk, or a chain's first job would compute its runs in one go.
+    """
+    monkeypatch.setenv("EXPERIMENT_CHECKPOINTS", str(tmp_path / "checkpoints"))
+    plan = tmp_path / "plan.pickle"
+    invoke(chunked_run_py, "sweep", "--write-plan", str(plan), "--num-workers", "1")
+    worker = ["sweep", "--plan", str(plan), "--worker-index", "0", "--one-chunk"]
+
+    invoke(chunked_run_py, *worker)
+    after_one = invoke(chunked_run_py, "status")
+    invoke(chunked_run_py, *worker)
+
+    assert "4 run(s), 0 done, 4 pending" in after_one
+    assert "4 run(s), 4 done, 0 pending" in invoke(chunked_run_py, "status")
+
+
+# --- merging only what was run ----------------------------------------------------
+
+
+def parts_in_flight(experiment, component):
+    """Store a component's runs in a part, as another sweep still writing does."""
+    with ResultWriter(experiment, "9") as writer:
+        for shard in plan_experiment(experiment, components=[component]):
+            writer.save(shard, process(shard.configs, shard.seeds, {}))
+    return _part_path(experiment, component, "9")
+
+
+def test_a_single_run_merges_only_its_own_component(experiment):
+    """Another sweep may still be writing the other components' parts."""
+    in_flight = parts_in_flight(experiment, "b")
+
+    run(experiment, process, ["single", "--component", "a"])
+
+    assert in_flight.exists()
+
+
+def test_a_sweep_of_some_components_merges_only_those(experiment):
+    """A sweep scoped to one component leaves another's parts in place."""
+    in_flight = parts_in_flight(experiment, "b")
+
+    run(experiment, process, ["sweep", "--component", "a"])
+
+    assert in_flight.exists()
+    assert completed(experiment)["a"] != set()

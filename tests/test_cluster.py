@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -10,7 +11,7 @@ import pytest
 
 from experiment import slurm
 from experiment.commands import run
-from experiment.design import Component, Experiment, SlurmResources
+from experiment.design import Checkpointing, Component, Experiment, SlurmResources
 from experiment.results import _connect_write, _ensure_table, _query_ro, completed
 
 
@@ -1168,3 +1169,235 @@ def test_a_dispatch_that_recorded_no_job_ids_is_refused(cluster, repo):
 
     with pytest.raises(SystemExit, match="no job ids recorded"):
         slurm.is_queued(label="toy")
+
+
+# --- checkpointing ---------------------------------------------------------------
+
+
+def dispatch_chunked(repo: Path, mode: str, *argv: str, chunks: int = 3) -> None:
+    experiment = dataclasses.replace(
+        experiment_at(repo / "results"), checkpointing=Checkpointing(chunks=chunks)
+    )
+    slurm.dispatch(
+        experiment=experiment,
+        run_py=repo / "run.py",
+        mode=mode,
+        argv=list(argv),
+        dry_run=True,
+    )
+
+
+def submitted(out: str) -> list[str]:
+    return [line for line in out.strip().splitlines() if line.startswith("sbatch")]
+
+
+def test_a_checkpointed_sweep_runs_one_array_per_chunk(cluster, repo, capsys):
+    """Each chunk is its own job, so a run longer than the time limit still
+    finishes, a chunk per array.
+    """
+    cluster()
+
+    dispatch_chunked(repo, "sweep", "--num-workers", "2", chunks=3)
+
+    names = job_names(capsys.readouterr().out)
+    assert names == ["plan", "sweep", "sweep", "sweep", "merge"]
+
+
+def test_each_link_of_a_chain_waits_for_the_one_before_it(cluster, repo, capsys):
+    """A link resumes the checkpoints the one before it left, even one that
+    timed out, and the merge waits for the last link.
+    """
+    cluster()
+
+    dispatch_chunked(repo, "sweep", "--num-workers", "2", chunks=3)
+
+    jobs = submitted(capsys.readouterr().out)
+    assert "--dependency=afterok:<plan-id>" in jobs[1]
+    assert "--dependency=afterany:<array-1-id>" in jobs[2]
+    assert "--dependency=afterany:<array-2-id>" in jobs[3]
+    assert "--dependency=afterok:<array-3-id>" in jobs[4]
+
+
+def test_a_chain_link_computes_one_chunk_of_the_dispatched_code(
+    cluster, repo, capsys
+):
+    """A link stops after one chunk and stamps its checkpoints with the
+    commit it runs, under the cluster's checkpoint root.
+    """
+    root = cluster()
+
+    dispatch_chunked(repo, "sweep", "--num-workers", "2")
+
+    sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+    link = submitted(capsys.readouterr().out)[1]
+    assert "--one-chunk" in link
+    assert f"EXPERIMENT_CODE={sha}" in link
+    assert f"EXPERIMENT_CHECKPOINTS={root}/checkpoints" in link
+
+
+def test_a_cluster_can_keep_checkpoints_elsewhere(cluster, repo, capsys):
+    """Checkpoints can be large, so a cluster may put them on scratch space."""
+    cluster()
+    config = repo / slurm.DEFAULT_CONFIG_PATH
+    config.write_text(
+        config.read_text().replace(
+            'account = "def-a"\n', 'account = "def-a"\ncheckpoints = "/scratch/c"\n', 1
+        )
+    )
+    git(repo, "commit", "-qam", "scratch checkpoints")
+
+    dispatch_chunked(repo, "sweep", "--num-workers", "2")
+
+    assert "EXPERIMENT_CHECKPOINTS=/scratch/c" in submitted(capsys.readouterr().out)[1]
+
+
+def test_a_checkpointed_single_is_a_chain_of_singles(cluster, repo, capsys):
+    """Only the first link starts fresh; the others resume its checkpoints."""
+    cluster()
+
+    dispatch_chunked(repo, "single", "--seed", "0", "--fresh", "--yes", chunks=3)
+
+    jobs = submitted(capsys.readouterr().out)
+    assert job_names("\n".join(jobs)) == ["single", "single", "single"]
+    assert ["--fresh" in job for job in jobs] == [True, False, False]
+    assert "--dependency=afterany:<single-2-id>" in jobs[2]
+
+
+def test_a_dispatch_without_checkpointing_runs_each_run_in_one_go(
+    cluster, repo, capsys
+):
+    """Experiments that do not opt in get the same jobs as before."""
+    cluster()
+
+    dispatch_sweep(repo, 2)
+
+    out = capsys.readouterr().out
+    assert job_names(out) == ["plan", "sweep", "merge"]
+    assert "--one-chunk" not in out
+    assert "EXPERIMENT_CODE" not in out
+
+
+def test_a_sweeps_merge_job_merges_only_the_components_it_planned(
+    cluster, repo, capsys
+):
+    """Another chain may be writing other components' parts at the time."""
+    cluster()
+
+    slurm.dispatch(
+        experiment=experiment_at(repo / "results"),
+        run_py=repo / "run.py",
+        mode="sweep",
+        argv=["--num-workers", "2", "--component", "a", "--fresh", "--yes"],
+        dry_run=True,
+    )
+
+    merge = submitted(capsys.readouterr().out)[-1]
+    assert "--merge-only --component a" in merge
+    assert "--fresh" not in merge
+
+
+def test_an_unscoped_sweep_merges_the_components_its_code_declares(
+    cluster, repo, capsys
+):
+    """Without --component the merge job names none, and so merges what the
+    dispatched experiment declares rather than every part on disk.
+    """
+    cluster()
+
+    dispatch_sweep(repo, 2)
+
+    merge = submitted(capsys.readouterr().out)[-1]
+    assert merge.rstrip("'\"").endswith("--merge-only")
+
+
+# --- one chain per component --------------------------------------------------------
+
+
+@pytest.fixture
+def fake_squeue(tmp_path, monkeypatch):
+    def install(*lines: str) -> None:
+        bin_dir = tmp_path / "squeue-bin"
+        bin_dir.mkdir(exist_ok=True)
+        squeue = bin_dir / "squeue"
+        body = "".join(f"echo '{line}'\n" for line in lines)
+        squeue.write_text(f"#!/bin/sh\n{body}")
+        squeue.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    return install
+
+
+def two_components(repo: Path) -> Experiment:
+    return Experiment(
+        name="toy",
+        components=[
+            Component(name="a", config=None, seeds=[0]),
+            Component(name="b", config=None, seeds=[0]),
+        ],
+        results_dir=repo / "results",
+    )
+
+
+def dispatch_components(repo: Path, *argv: str) -> None:
+    slurm.dispatch(
+        experiment=two_components(repo),
+        run_py=repo / "run.py",
+        mode="sweep",
+        argv=["--num-workers", "1", *argv],
+        dry_run=True,
+    )
+
+
+def test_every_job_is_tagged_with_the_components_it_covers(cluster, repo, capsys):
+    """The tags are how a later dispatch tells which components are busy."""
+    cluster()
+
+    dispatch_components(repo, "--component", "b")
+
+    jobs = submitted(capsys.readouterr().out)
+    assert all("--comment=toy:b" in job for job in jobs)
+
+
+def test_a_dispatch_without_components_covers_every_declared_one(
+    cluster, repo, capsys
+):
+    cluster()
+
+    dispatch_components(repo)
+
+    assert "--comment=toy:a,b" in submitted(capsys.readouterr().out)[0]
+
+
+def test_a_component_with_running_jobs_cannot_be_dispatched_again(
+    cluster, repo, fake_squeue
+):
+    """A second chain would plan the same runs and merge the first's parts."""
+    cluster()
+    fake_squeue("11480_[0-1] toy:a", "11484 toy:a")
+
+    with pytest.raises(SystemExit, match=r"\['a'\].*11480_\[0-1\], 11484"):
+        dispatch_components(repo)
+
+
+def test_another_component_can_be_dispatched_while_one_runs(
+    cluster, repo, fake_squeue, capsys
+):
+    """New components can join an experiment whose other chains are running."""
+    cluster()
+    fake_squeue("11480 toy:a")
+
+    dispatch_components(repo, "--component", "b")
+
+    assert job_names(capsys.readouterr().out) == ["plan", "sweep", "merge"]
+
+
+def test_another_experiments_running_jobs_do_not_block_a_dispatch(
+    cluster, repo, fake_squeue, capsys
+):
+    """Component names repeat across experiments, so tags name the experiment."""
+    cluster()
+    fake_squeue("11480 other:a", "11481 (null)")
+
+    dispatch_components(repo, "--component", "a")
+
+    assert job_names(capsys.readouterr().out) == ["plan", "sweep", "merge"]

@@ -36,7 +36,7 @@ from experiment.results import (
     merge_parts,
     stored_runs,
 )
-from experiment.runner import ShardFn, run_shards
+from experiment.runner import Process, run_shards
 
 __all__ = ["parse_overrides", "run"]
 
@@ -160,7 +160,15 @@ def _single_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=0)
     _add_override_flag(parser)
     _add_fresh_flags(parser)
+    _add_one_chunk_flag(parser)
     return parser
+
+
+def _add_one_chunk_flag(parser: argparse.ArgumentParser) -> None:
+    """Add ``--one-chunk``: compute one chunk of each checkpointed shard, as a
+    cluster job of a chain does. Set by the launcher, not by hand.
+    """
+    parser.add_argument("--one-chunk", action="store_true", help=argparse.SUPPRESS)
 
 
 def _single_only(experiment: Experiment, args: argparse.Namespace) -> Component:
@@ -171,7 +179,7 @@ def _single_only(experiment: Experiment, args: argparse.Namespace) -> Component:
     )
 
 
-def _single(experiment: Experiment, process: ShardFn, argv: list[str]) -> None:
+def _single(experiment: Experiment, process: Process, argv: list[str]) -> None:
     """Run one seed of one component, from its base config.
 
     The component's sweep is ignored - a single run is the base config, plus
@@ -193,8 +201,8 @@ def _single(experiment: Experiment, process: ShardFn, argv: list[str]) -> None:
         print(f"{label} seed {args.seed} is already stored")
         return
 
-    saved = run_shards(experiment, shards, process)
-    merge_parts(experiment)
+    saved = run_shards(experiment, shards, process, one_chunk=args.one_chunk)
+    merge_parts(experiment, [only.name])
     print(f"{label} stored {saved} run(s) for seed {args.seed}")
 
 
@@ -299,10 +307,13 @@ def _sweep_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--merge-only", action="store_true", help=argparse.SUPPRESS
     )
+    _add_one_chunk_flag(parser)
     return parser
 
 
-def _run_workers(plan_path: Path, parts: list[str]) -> None:
+def _run_workers(
+    plan_path: Path, parts: list[str], *, one_chunk: bool = False
+) -> None:
     """Run one child process per worker and wait for all of them.
 
     Each child re-invokes this experiment's ``run.py``, so it inherits whatever
@@ -323,6 +334,7 @@ def _run_workers(plan_path: Path, parts: list[str]) -> None:
                 str(index),
                 "--part",
                 part,
+                *(["--one-chunk"] if one_chunk else []),
             ]
         )
         for index, part in enumerate(parts)
@@ -332,7 +344,9 @@ def _run_workers(plan_path: Path, parts: list[str]) -> None:
         raise SystemExit(f"worker(s) failed with exit codes {codes}")
 
 
-def _run_slots(experiment: Experiment, phase: Phase, part: str) -> None:
+def _run_slots(
+    experiment: Experiment, phase: Phase, part: str, one_chunk: bool
+) -> None:
     """Run each of a phase's slots in its own process and wait for all of them.
 
     Each slot is handed a one-slot phase, so it runs its shards in turn like any
@@ -344,13 +358,21 @@ def _run_slots(experiment: Experiment, phase: Phase, part: str) -> None:
         pickle.dumps([[Phase(phase.component, (slot,))] for slot in phase.slots])
     )
     try:
-        _run_workers(path, [f"{part}-{index}" for index in range(len(phase.slots))])
+        _run_workers(
+            path,
+            [f"{part}-{index}" for index in range(len(phase.slots))],
+            one_chunk=one_chunk,
+        )
     finally:
         path.unlink(missing_ok=True)
 
 
 def _run_phases(
-    experiment: Experiment, phases: list[Phase], process: ShardFn, part: str
+    experiment: Experiment,
+    phases: list[Phase],
+    process: Process,
+    part: str,
+    one_chunk: bool = False,
 ) -> tuple[int, int]:
     """Run a worker's phases in turn.
 
@@ -361,10 +383,12 @@ def _run_phases(
     saved = ran = 0
     for phase in phases:
         if len(phase.slots) == 1:
-            saved += run_shards(experiment, phase.slots[0], process, part=part)
+            saved += run_shards(
+                experiment, phase.slots[0], process, part=part, one_chunk=one_chunk
+            )
             ran += len(phase.slots[0])
             continue
-        _run_slots(experiment, phase, part)
+        _run_slots(experiment, phase, part, one_chunk)
     return saved, ran
 
 
@@ -387,7 +411,7 @@ def _fresh_targets(
     return {c.name: sorted(stored[c.name]) for c in picked}
 
 
-def _sweep(experiment: Experiment, process: ShardFn, argv: list[str]) -> None:
+def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
     """Run every outstanding run of an experiment, across a pool of workers.
 
     The plan is built once, by whichever process the user invoked, and each
@@ -398,7 +422,8 @@ def _sweep(experiment: Experiment, process: ShardFn, argv: list[str]) -> None:
     args = _sweep_parser().parse_args(argv)
 
     if args.merge_only:
-        print(f"[{experiment.name}] merged {merge_parts(experiment)} run(s)")
+        merged = merge_parts(experiment, args.component)
+        print(f"[{experiment.name}] merged {merged} run(s)")
         return
 
     if args.plan is not None:
@@ -407,7 +432,7 @@ def _sweep(experiment: Experiment, process: ShardFn, argv: list[str]) -> None:
         plan = pickle.loads(Path(args.plan).read_bytes())  # noqa: S301
         phases = plan[args.worker_index]
         part = args.part or str(args.worker_index)
-        saved, ran = _run_phases(experiment, phases, process, part)
+        saved, ran = _run_phases(experiment, phases, process, part, args.one_chunk)
         if ran or not phases:
             print(
                 f"[{experiment.name}] worker {part} stored "
@@ -471,7 +496,7 @@ def _sweep(experiment: Experiment, process: ShardFn, argv: list[str]) -> None:
         finally:
             plan_path.unlink(missing_ok=True)
 
-    merged = merge_parts(experiment)
+    merged = merge_parts(experiment, args.component)
     print(f"[{experiment.name}] stored {merged} run(s)")
 
 
@@ -662,7 +687,7 @@ def _dispatch(
 
 def run(
     experiment: Experiment,
-    process: ShardFn,
+    process: Process,
     argv: list[str] | None = None,
 ) -> None:
     """Run the command line shared by every experiment's ``run.py``.
