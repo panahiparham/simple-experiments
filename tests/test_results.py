@@ -476,6 +476,29 @@ def test_a_worker_that_touched_one_component_merges_cleanly(experiment):
     assert completed(experiment)["a"] == set()
 
 
+def test_merging_named_components_leaves_the_others_parts(experiment):
+    """A sweep merges only the components it ran, so another sweep's parts,
+    still being written, are left alone.
+    """
+    run_everything(experiment)
+
+    assert merge_parts(experiment, ["b"]) == 2
+    assert _part_path(experiment, "a", "0").exists()
+    assert not (_parts_dir(experiment) / "b").exists()
+
+
+def test_merging_by_default_leaves_parts_of_undeclared_components(experiment):
+    """A chain dispatched before a component was added declares only the
+    components it knew, so its merge never takes a later chain's parts of the
+    new component.
+    """
+    run_everything(experiment)
+    earlier = dataclasses.replace(experiment, components=experiment.components[:1])
+
+    assert merge_parts(earlier) == 3
+    assert _part_path(experiment, "b", "0").exists()
+
+
 def test_results_survive_a_merge(experiment):
     run_everything(experiment, num_workers=2)
     before = load_runs(experiment, "a").height
