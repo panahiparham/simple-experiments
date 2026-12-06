@@ -151,7 +151,9 @@ def test_a_chain_of_one_chunk_jobs_finishes_after_the_last_chunk(
 
 
 def test_a_stored_shards_checkpoints_are_deleted(tmp_path, cluster_job):
-    """A checkpoint is only needed until its runs are stored."""
+    """A checkpoint is only needed until its runs are stored, and the folders
+    holding it go too once empty, leaving the checkpoint root as it was.
+    """
     experiment = chunked_experiment(tmp_path, chunks=2)
     process = CountingProcess()
 
@@ -159,6 +161,24 @@ def test_a_stored_shards_checkpoints_are_deleted(tmp_path, cluster_job):
         advance(experiment, process)
 
     assert [path.exists() for path in process.directories] == [False]
+    assert list(cluster_job.iterdir()) == []
+
+
+def test_a_finished_experiment_leaves_others_checkpoints(tmp_path, cluster_job):
+    """Experiments share the checkpoint root, so cleaning up after one must not
+    touch another's checkpoint still in use.
+    """
+    other = dataclasses.replace(
+        chunked_experiment(tmp_path / "other", chunks=2), name="other"
+    )
+    advance(other, CountingProcess())
+    experiment = chunked_experiment(tmp_path, chunks=2)
+    process = CountingProcess()
+
+    for _ in range(2):
+        advance(experiment, process)
+
+    assert sorted(path.name for path in cluster_job.iterdir()) == ["other"]
 
 
 def test_a_job_after_the_last_chunk_skips_the_stored_shard(tmp_path, cluster_job):

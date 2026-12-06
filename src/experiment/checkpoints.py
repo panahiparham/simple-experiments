@@ -93,11 +93,27 @@ def prepare(experiment: Experiment, shard: Shard) -> Path:
         return directory
 
     shutil.rmtree(directory, ignore_errors=True)
-    directory.mkdir(parents=True)
+    _make(directory)
     marker.write_text(json.dumps(stamp))
     return directory
 
 
+def _make(directory: Path) -> None:
+    try:
+        directory.mkdir(parents=True)
+    except FileNotFoundError:
+        # A shard finishing meanwhile removed a parent this had just created.
+        directory.mkdir(parents=True)
+
+
 def discard(experiment: Experiment, shard: Shard) -> None:
-    """Delete the shard's checkpoint folder, once its results are stored."""
-    shutil.rmtree(_directory(experiment, shard), ignore_errors=True)
+    """Delete the shard's checkpoint folder, once its results are stored, and
+    its component's and experiment's folders once nothing is left in them.
+    """
+    directory = _directory(experiment, shard)
+    shutil.rmtree(directory, ignore_errors=True)
+    for parent in (directory.parent, directory.parent.parent):
+        try:
+            parent.rmdir()
+        except OSError:
+            return  # another shard still keeps a checkpoint there
