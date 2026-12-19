@@ -38,7 +38,7 @@ from experiment.results import (
     merge_parts,
     stored_runs,
 )
-from experiment.runner import Process, run_shards
+from experiment.runner import Process, Resumable, run_shards
 
 __all__ = ["parse_overrides", "run"]
 
@@ -606,10 +606,15 @@ class _Cluster:
     config: str | None = None
     wip: bool = False
     name: str | None = None
+    chain: int = 1
 
 
 # The cluster flags that take a value, each with what its error calls that value.
-_CLUSTER_VALUES = {"--slurm-config": "a path", "--cluster": "a name"}
+_CLUSTER_VALUES = {
+    "--slurm-config": "a path",
+    "--cluster": "a name",
+    "--chk": "the most jobs a run may take",
+}
 
 
 def _split_cluster_flags(argv: list[str]) -> tuple[list[str], _Cluster]:
@@ -619,8 +624,9 @@ def _split_cluster_flags(argv: list[str]) -> tuple[list[str], _Cluster]:
     can never be consumed, reordered or prefix-abbreviated on their way through.
 
     Raises:
-        SystemExit: If ``--slurm-config`` or ``--cluster`` is given without a
-            value.
+        SystemExit: If ``--slurm-config``, ``--cluster`` or ``--chk`` is given
+            without a value, or ``--chk`` with one that is not a count of at
+            least 1.
     """
     rest: list[str] = []
     enabled = dry_run = wip = False
@@ -651,7 +657,14 @@ def _split_cluster_flags(argv: list[str]) -> tuple[list[str], _Cluster]:
         config=values.get("--slurm-config"),
         wip=wip,
         name=values.get("--cluster"),
+        chain=_chain(values.get("--chk", "1")),
     )
+
+
+def _chain(text: str) -> int:
+    if not text.isdigit() or int(text) < 1:
+        raise SystemExit(f"--chk needs a count of at least 1; got {text!r}")
+    return int(text)
 
 
 def _require_wip_dispatch(
@@ -661,6 +674,10 @@ def _require_wip_dispatch(
     if cluster.wip and not (cluster.enabled and mode in ("single", "sweep")):
         raise SystemExit(
             f"[{experiment.name}] --wip only applies to single or sweep with --slurm"
+        )
+    if cluster.chain > 1 and not (cluster.enabled and mode == "sweep"):
+        raise SystemExit(
+            f"[{experiment.name}] --chk only applies to sweep with --slurm"
         )
 
 
@@ -683,8 +700,28 @@ def _sync(experiment: Experiment, cluster: _Cluster, argv: list[str]) -> None:
     print(f"[{experiment.name}] mirrored the cluster's results")
 
 
+def _require_checkpointable(
+    experiment: Experiment, process: Process, args: argparse.Namespace
+) -> None:
+    """Refuse ``--chk`` for a sweep whose runs cannot each checkpoint alone."""
+    label = experiment.name
+    if not isinstance(process, Resumable):
+        raise SystemExit(f"[{label}] --chk needs a Resumable shard function")
+    for component in _select(experiment, args.component):
+        size = args.shard_size or component.shard_size
+        if size != 1:
+            raise SystemExit(
+                f"[{label}] --chk needs shards of one run; component "
+                f"{component.name!r} has shard_size={size}"
+            )
+
+
 def _dispatch(
-    experiment: Experiment, cluster: _Cluster, mode: str, argv: list[str]
+    experiment: Experiment,
+    process: Process,
+    cluster: _Cluster,
+    mode: str,
+    argv: list[str],
 ) -> None:
     """Run ``single`` or ``sweep`` on the cluster.
 
@@ -693,6 +730,9 @@ def _dispatch(
     """
     parser = _single_parser() if mode == "single" else _sweep_parser()
     args = parser.parse_args(argv)
+    checkpoint = cluster.chain > 1
+    if checkpoint:
+        _require_checkpointable(experiment, process, args)
     if args.fresh and not args.yes:
         _start_fresh(experiment, _fresh_targets(experiment, mode, args), yes=False)
         return
@@ -706,6 +746,7 @@ def _dispatch(
         cluster=cluster.name,
         dry_run=cluster.dry_run,
         wip=cluster.wip,
+        checkpoint=checkpoint,
     )
     if args.fresh and not cluster.dry_run:
         _start_fresh(experiment, _fresh_targets(experiment, mode, args), yes=True)
@@ -764,7 +805,7 @@ def run(
             raise SystemExit(
                 f"[{experiment.name}] {mode} runs here, not on the cluster"
             )
-        _dispatch(experiment, cluster, mode, rest)
+        _dispatch(experiment, process, cluster, mode, rest)
         return
 
     if mode == "single":

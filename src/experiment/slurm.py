@@ -463,6 +463,11 @@ _START_MPS = (
 )
 
 
+# How long before its time limit Slurm signals a checkpointed job: long enough for
+# every run the job packs to write a checkpoint of several GB.
+_CHECKPOINT_MARGIN_SECONDS = 15 * 60
+
+
 def _uses_mps(resources: dict[str, Any]) -> bool:
     """Whether a job starts an MPS server, which only a GPU job can use."""
     return bool(resources.get("mps")) and int(resources.get("gpus", 0)) > 0
@@ -471,19 +476,22 @@ def _uses_mps(resources: dict[str, Any]) -> bool:
 def _job_command(  # noqa: PLR0913
     rundir: str, run_py_rel: str, venv: str, mode: str, argv: list[str],
     *, src_dirs: list[str], env: dict[str, str] | None = None,
+    replace_shell: bool = False,
 ) -> str:
     """The shell command one sbatch task runs.
 
     PYTHONPATH is what makes the snapshot's own source dirs win over the shared
     venv, which deliberately has no copy of the project installed. ``env`` adds
-    variables of its own.
+    variables of its own. ``replace_shell`` makes Python the batch process
+    itself, the only process a ``--signal=B:`` signal reaches.
     """
     parts = [f"{shlex.quote(venv)}/bin/python", shlex.quote(run_py_rel), mode]
     parts += [a if a == _TASK_ID else shlex.quote(a) for a in argv]
     pythonpath = ":".join(f"{rundir}/{d}" for d in src_dirs)
     variables = {"PYTHONPATH": pythonpath, **(env or {})}
     assignments = " ".join(f"{k}={shlex.quote(v)}" for k, v in variables.items())
-    return f"cd {shlex.quote(rundir)} && {assignments} " + " ".join(parts)
+    launcher = "exec env " if replace_shell else ""
+    return f"cd {shlex.quote(rundir)} && {launcher}{assignments} " + " ".join(parts)
 
 
 def resource_flags(resources: dict) -> list[str]:
@@ -653,6 +661,7 @@ def dispatch(  # noqa: PLR0913
     cluster: str | None = None,
     dry_run: bool = False,
     wip: bool = False,
+    checkpoint: bool = False,
 ) -> None:
     """Run one of this experiment's modes on the cluster instead of here.
 
@@ -670,6 +679,9 @@ def dispatch(  # noqa: PLR0913
         dry_run: Build and report the jobs without submitting them.
         wip: Run the working tree as it stands, uncommitted and untracked files
             included, instead of requiring it to be clean.
+        checkpoint: Have the sweep's workers resume their runs from
+            checkpoints, and checkpoint them when Slurm signals that the job's
+            time is nearly up.
 
     Raises:
         SystemExit: If the working tree is dirty without ``wip``, ``sweep`` is
@@ -742,6 +754,14 @@ def dispatch(  # noqa: PLR0913
                                "--num-workers", str(workers), *rest],
                               src_dirs=cfg.src_dirs),
         ), dry_run=dry_run)
+        checkpointing = (
+            [f"--signal=B:USR1@{_CHECKPOINT_MARGIN_SECONDS}"] if checkpoint else []
+        )
+        env = (
+            {"EXPERIMENT_CODE": sha, "EXPERIMENT_CHECKPOINTS": _remote_checkpoints(cfg)}
+            if checkpoint
+            else None
+        )
         # The filters and overrides in `rest` are baked into the plan already, so
         # a task needs nothing beyond its own index.
         array = _submit(cfg, _sbatch_argv(
@@ -752,10 +772,14 @@ def dispatch(  # noqa: PLR0913
             f"--array=0-{workers - 1}",
             "--job-name=sweep",
             f"--output={rundir}/logs/sweep-%A_%a.out",
+            *checkpointing,
             wrap=start_mps + _job_command(
                 rundir, run_py_rel, venv_path, "sweep",
-                ["--plan", plan_file, "--worker-index", _TASK_ID],
-                src_dirs=cfg.src_dirs,
+                [
+                    "--plan", plan_file, "--worker-index", _TASK_ID,
+                    *(["--checkpoint"] if checkpoint else []),
+                ],
+                src_dirs=cfg.src_dirs, env=env, replace_shell=checkpoint,
             ),
         ), dry_run=dry_run)
         merge = _submit(cfg, _sbatch_argv(
