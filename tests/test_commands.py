@@ -35,6 +35,7 @@ from experiment.results import (
     load_runs,
     stored_runs,
 )
+from experiment.runner import Resumable
 
 PACKAGE_ROOT = Path(experiment_package.__file__).resolve().parents[1]
 
@@ -137,6 +138,66 @@ def test_a_dispatch_is_not_wip_by_default():
 def test_wip_is_refused_where_it_would_do_nothing(experiment, argv):
     with pytest.raises(SystemExit, match="--wip only applies"):
         run(experiment, refuse, argv)
+
+
+def test_chk_is_taken_out_of_a_modes_arguments():
+    rest, cluster = _split_cluster_flags(["sweep", "--slurm", "--chk=3", "--seed"])
+
+    assert rest == ["sweep", "--seed"]
+    assert cluster.chain == 3
+
+
+def test_a_dispatch_does_not_checkpoint_by_default():
+    _, cluster = _split_cluster_flags(["sweep", "--slurm"])
+
+    assert cluster.chain == 1
+
+
+@pytest.mark.parametrize("argv", [
+    ["sweep", "--slurm", "--chk"],
+    ["sweep", "--slurm", "--chk", "0"],
+    ["sweep", "--slurm", "--chk=x"],
+])
+def test_chk_needs_a_count_of_at_least_one(argv):
+    with pytest.raises(SystemExit, match="--chk needs"):
+        _split_cluster_flags(argv)
+
+
+@pytest.mark.parametrize("argv", [
+    ["sweep", "--chk", "2"],
+    ["single", "--slurm", "--chk", "2"],
+])
+def test_chk_is_refused_where_it_would_do_nothing(experiment, argv):
+    """Only a cluster sweep has a job that ends before its runs do."""
+    with pytest.raises(SystemExit, match="--chk only applies"):
+        run(experiment, Resumable(refuse_resumable), argv)
+
+
+def refuse_resumable(configs, seeds, record, resume):
+    raise AssertionError("nothing should have been computed")
+
+
+def test_chk_needs_a_resumable_shard_function(experiment):
+    """A plain shard function cannot checkpoint, so its runs would be lost at
+    the end of every job.
+    """
+    with pytest.raises(SystemExit, match="needs a Resumable shard function"):
+        run(experiment, refuse, ["sweep", "--slurm", "--chk", "2", "--component", "b"])
+
+
+@pytest.mark.parametrize("selection", [
+    ["--component", "a"],
+    ["--component", "b", "--shard-size", "2"],
+], ids=["component", "override"])
+def test_chk_needs_shards_of_one_run(experiment, selection):
+    """Checkpoints are kept per run, so a shard of several runs is refused
+    before anything is submitted, whether it comes from the component or
+    the command line.
+    """
+    argv = ["sweep", "--slurm", "--chk", "2", *selection]
+
+    with pytest.raises(SystemExit, match="needs shards of one run"):
+        run(experiment, Resumable(refuse_resumable), argv)
 
 
 # --- single -----------------------------------------------------------------

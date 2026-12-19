@@ -1174,6 +1174,118 @@ def submitted(out: str) -> list[str]:
     return [line for line in out.strip().splitlines() if line.startswith("sbatch")]
 
 
+# --- checkpointing ---------------------------------------------------------------
+
+
+def dispatch_checkpointed(repo: Path) -> None:
+    slurm.dispatch(
+        experiment=experiment_at(repo / "results"),
+        run_py=repo / "run.py",
+        mode="sweep",
+        argv=["--num-workers", "2"],
+        dry_run=True,
+        checkpoint=True,
+    )
+
+
+def test_a_checkpointed_array_is_signalled_before_its_time_limit(
+    cluster, repo, capsys
+):
+    """Slurm warns the array's tasks with time left to write checkpoints, and
+    Python is the batch process itself, the only one the warning reaches.
+    """
+    cluster()
+
+    dispatch_checkpointed(repo)
+
+    plan, array, merge = submitted(capsys.readouterr().out)
+    assert "--signal=B:USR1@900" in array
+    assert "exec env " in array
+    assert "--checkpoint" in array
+    assert not any("--signal" in job or "--checkpoint" in job for job in (plan, merge))
+
+
+def test_a_checkpointed_array_keeps_checkpoints_of_the_dispatched_code(
+    cluster, repo, capsys
+):
+    """Checkpoints are stamped with the commit the job runs, under the
+    cluster's checkpoint root.
+    """
+    root = cluster()
+
+    dispatch_checkpointed(repo)
+
+    sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+    array = submitted(capsys.readouterr().out)[1]
+    assert f"EXPERIMENT_CODE={sha}" in array
+    assert f"EXPERIMENT_CHECKPOINTS={root}/checkpoints" in array
+
+
+def test_a_cluster_can_keep_checkpoints_elsewhere(cluster, repo, capsys):
+    """Checkpoints can be large, so a cluster may put them on scratch space."""
+    cluster()
+    config = repo / slurm.DEFAULT_CONFIG_PATH
+    config.write_text(
+        config.read_text().replace(
+            'account = "def-a"\n', 'account = "def-a"\ncheckpoints = "/scratch/c"\n', 1
+        )
+    )
+    git(repo, "commit", "-qam", "scratch checkpoints")
+
+    dispatch_checkpointed(repo)
+
+    assert "EXPERIMENT_CHECKPOINTS=/scratch/c" in submitted(capsys.readouterr().out)[1]
+
+
+def test_a_sweep_without_chk_does_not_checkpoint(cluster, repo, capsys):
+    """Checkpointing is opt-in, so other sweeps get the same jobs as before."""
+    cluster()
+
+    dispatch_sweep(repo, 2)
+
+    out = capsys.readouterr().out
+    assert "--signal" not in out
+    assert "--checkpoint" not in out
+    assert "EXPERIMENT_CODE" not in out
+
+
+CHECKPOINTED_RUN_PY = """\
+from pathlib import Path
+
+from experiment.commands import run
+from experiment.design import Component, Experiment
+from experiment.runner import Resumable
+
+EXPERIMENT = Experiment(
+    name="toy",
+    components=[Component(name="a", config=None, seeds=[0], shard_size=1)],
+    results_dir=Path(__file__).parent / "results",
+)
+
+if __name__ == "__main__":
+    run(EXPERIMENT, Resumable(lambda configs, seeds, record, resume: []))
+"""
+
+
+def test_chk_on_the_command_line_checkpoints_the_dispatched_sweep(cluster, repo):
+    """``run.py sweep --slurm --chk N`` reaches the array it submits."""
+    cluster()
+    commit_file(repo, "run.py", CHECKPOINTED_RUN_PY)
+    package_root = Path(slurm.__file__).resolve().parents[1]
+
+    done = subprocess.run(
+        [
+            sys.executable, "run.py", "sweep", "--slurm-dry-run", "--chk", "2",
+            "--num-workers", "2",
+        ],
+        cwd=repo, capture_output=True, text=True, check=False,
+        env={**os.environ, "PYTHONPATH": str(package_root)},
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "--signal=B:USR1@900" in submitted(done.stdout)[1]
+
+
 def test_a_sweeps_merge_job_merges_only_the_components_it_planned(
     cluster, repo, capsys
 ):
