@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from types import FrameType
 
-from experiment import slurm
+from experiment import chain, slurm
 from experiment.design import Component, Experiment
 from experiment.plan import (
     Phase,
@@ -304,6 +304,8 @@ def _sweep_parser() -> argparse.ArgumentParser:
     # A worker of a checkpointed cluster job: runs resume from their
     # checkpoints and stop when the job is about to end.
     parser.add_argument("--checkpoint", action="store_true", help=argparse.SUPPRESS)
+    # A merge job of a checkpointed chain: resubmits the runs left unfinished.
+    parser.add_argument("--chain", default=None, help=argparse.SUPPRESS)
     return parser
 
 
@@ -436,6 +438,8 @@ def _merge(experiment: Experiment, args: argparse.Namespace) -> None:
     """Merge what a cluster sweep's workers wrote."""
     merged = merge_parts(experiment, args.component)
     print(f"[{experiment.name}] merged {merged} run(s)")
+    if args.chain is not None:
+        _continue_chain(experiment, Path(args.chain))
 
 
 def _plan(experiment: Experiment, args: argparse.Namespace):
@@ -468,6 +472,28 @@ def _write_plan(experiment: Experiment, args: argparse.Namespace):
         f"for {args.num_workers} worker(s) -> {path}"
     )
     return assignments
+
+
+def _continue_chain(experiment: Experiment, path: Path) -> None:
+    """Replan a checkpointed chain's unfinished runs and submit its next link."""
+    spec = chain.read(path)
+    plan_args = _sweep_parser().parse_args(spec.plan)
+    workers = [
+        index
+        for index, phases in enumerate(_write_plan(experiment, plan_args))
+        if phases
+    ]
+    if not workers:
+        print(f"[{experiment.name}] chain finished: every run is stored")
+        return
+    if chain.links_used(path) >= spec.links:
+        print(
+            f"[{experiment.name}] chain used all {spec.links} sweep job(s); the "
+            "runs planned above stay unfinished, their checkpoints kept"
+        )
+        return
+    chain.submit_link(path, workers)
+    print(f"[{experiment.name}] resubmitted worker(s) {workers}")
 
 
 def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
