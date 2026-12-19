@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from experiment import slurm
+from experiment import chain, slurm
 from experiment.commands import run
 from experiment.design import Component, Experiment, SlurmResources
 from experiment.results import _connect_write, _ensure_table, _query_ro, completed
@@ -1249,6 +1249,76 @@ def test_a_sweep_without_chk_does_not_checkpoint(cluster, repo, capsys):
     assert "EXPERIMENT_CODE" not in out
 
 
+def test_a_checkpointed_merge_runs_however_its_array_ends(cluster, repo, capsys):
+    """Tasks killed at their time limit fail, and the merge must still run."""
+    cluster()
+
+    dispatch_checkpointed(repo)
+
+    merge = submitted(capsys.readouterr().out)[2]
+    assert "--dependency=afterany:<array-id>" in merge
+
+
+def test_only_a_checkpointed_merge_continues_a_chain(cluster, repo, capsys):
+    cluster()
+    dispatch_sweep(repo, 2)
+    plain = submitted(capsys.readouterr().out)[2]
+
+    dispatch_checkpointed(repo)
+
+    checkpointed = submitted(capsys.readouterr().out)[2]
+    assert "--chain" not in plain
+    assert "/chain.json" in checkpointed.split("--chain", 1)[1]
+
+
+def dispatched_chain(repo: Path, root: Path, links: int, *argv: str):
+    slurm.dispatch(
+        experiment=experiment_at(repo / "results"),
+        run_py=repo / "run.py",
+        mode="sweep",
+        argv=["--num-workers", "2", *argv],
+        links=links,
+    )
+    [rundir] = (root / "runs").iterdir()
+    return rundir, chain.read(rundir / "chain.json")
+
+
+def test_a_chain_resubmits_the_jobs_it_dispatched(cluster, repo, sbatch_calls):
+    """Later links get the same flags and commands as the first."""
+    root = cluster()
+
+    _, spec = dispatched_chain(repo, root, 2)
+
+    _, array, merge = sbatch_calls()
+    assert ["sbatch", *array] == chain.sbatch_argv(
+        spec.sweep,
+        "--dependency=afterok:100", "--kill-on-invalid-dep=yes", "--array=0-1",
+    )
+    assert ["sbatch", *merge] == chain.sbatch_argv(
+        spec.merge, "--dependency=afterany:101", "--kill-on-invalid-dep=yes"
+    )
+
+
+def test_a_chain_replans_the_dispatched_sweep(cluster, repo, sbatch_calls):
+    root = cluster()
+
+    rundir, spec = dispatched_chain(repo, root, 2, "--component", "a")
+
+    assert spec.plan == [
+        "--write-plan", f"{rundir}/plan.pickle", "--num-workers", "2",
+        "--component", "a",
+    ]
+
+
+def test_a_chain_runs_at_most_chk_sweep_jobs(cluster, repo, sbatch_calls):
+    root = cluster()
+
+    _, spec = dispatched_chain(repo, root, 3)
+
+    assert spec.links == 3
+    assert json.loads((repo / ".cluster" / "toy.json").read_text())["links"] == 3
+
+
 CHECKPOINTED_RUN_PY = """\
 from pathlib import Path
 
@@ -1284,6 +1354,24 @@ def test_chk_on_the_command_line_checkpoints_the_dispatched_sweep(cluster, repo)
 
     assert done.returncode == 0, done.stderr
     assert "--signal=B:USR1@900" in submitted(done.stdout)[1]
+
+
+def test_chk_on_the_command_line_caps_the_chain(cluster, repo, sbatch_calls):
+    """``--chk N`` lets the dispatched chain run N sweep jobs."""
+    root = cluster()
+    commit_file(repo, "run.py", CHECKPOINTED_RUN_PY)
+    package_root = Path(slurm.__file__).resolve().parents[1]
+
+    done = subprocess.run(
+        [sys.executable, "run.py", "sweep", "--slurm", "--chk", "3",
+         "--num-workers", "2"],
+        cwd=repo, capture_output=True, text=True, check=False,
+        env={**os.environ, "PYTHONPATH": str(package_root)},
+    )
+
+    assert done.returncode == 0, done.stderr
+    [rundir] = (root / "runs").iterdir()
+    assert chain.read(rundir / "chain.json").links == 3
 
 
 def test_a_sweeps_merge_job_merges_only_the_components_it_planned(
