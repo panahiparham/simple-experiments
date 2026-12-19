@@ -432,6 +432,12 @@ def _fresh_targets(
     return {c.name: sorted(stored[c.name]) for c in picked}
 
 
+def _merge(experiment: Experiment, args: argparse.Namespace) -> None:
+    """Merge what a cluster sweep's workers wrote."""
+    merged = merge_parts(experiment, args.component)
+    print(f"[{experiment.name}] merged {merged} run(s)")
+
+
 def _plan(experiment: Experiment, args: argparse.Namespace):
     """The shards a sweep's arguments still leave to run."""
     return plan_experiment(
@@ -475,8 +481,7 @@ def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
     args = _sweep_parser().parse_args(argv)
 
     if args.merge_only:
-        merged = merge_parts(experiment, args.component)
-        print(f"[{experiment.name}] merged {merged} run(s)")
+        _merge(experiment, args)
         return
 
     if args.plan is not None:
