@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 
 import experiment as experiment_package
+from experiment import chain
 from experiment.commands import _split_cluster_flags, parse_overrides, run
 from experiment.design import Component, Experiment, SlurmResources
 from experiment.plan import Phase, Shard, plan_experiment
@@ -420,6 +421,114 @@ def test_an_empty_share_writes_no_part(experiment, tmp_path):
         ["sweep", "--plan", str(path), "--worker-index", str(empty)],
     )
     assert not list((tmp_path / "toy.parts").rglob(f"part-{empty}.db"))
+
+
+# --- a checkpointed chain ---------------------------------------------------
+
+
+def write_chain(tmp_path: Path, links: int) -> Path:
+    path = tmp_path / "run" / "chain.json"
+    path.parent.mkdir()
+    plan = ["--write-plan", str(path.with_name("plan.pickle")), "--num-workers", "3"]
+    path.write_text(chain.dumps(chain.Chain(
+        links=links,
+        plan=plan,
+        sweep=chain.Job(flags=["--job-name=sweep"], wrap="sweep-command"),
+        merge=chain.Job(flags=["--job-name=merge"], wrap="merge-command"),
+    )))
+    return path
+
+
+def merge_link(experiment: Experiment, path: Path) -> None:
+    run(experiment, refuse, ["sweep", "--merge-only", "--chain", str(path)])
+
+
+def flag(call: list[str], name: str) -> str:
+    return next(arg.split("=", 1)[1] for arg in call if arg.startswith(f"{name}="))
+
+
+def test_a_merge_job_resubmits_the_workers_with_runs_left(
+    experiment, tmp_path, sbatch_calls
+):
+    """The new array covers exactly the workers the replanned plan gives a share."""
+    path = write_chain(tmp_path, links=2)
+
+    merge_link(experiment, path)
+
+    shares = pickle.loads(path.with_name("plan.pickle").read_bytes())
+    sweep, _ = sbatch_calls()
+    workers = [str(index) for index, share in enumerate(shares) if share]
+    assert flag(sweep, "--array") == ",".join(workers)
+    assert sweep[-2:] == ["--wrap", "sweep-command"]
+
+
+def test_a_resubmitted_merge_waits_for_its_array_however_it_ends(
+    experiment, tmp_path, sbatch_calls
+):
+    """afterany, so the merge also runs once tasks were killed at the time limit."""
+    path = write_chain(tmp_path, links=2)
+
+    merge_link(experiment, path)
+
+    _, merge = sbatch_calls()
+    assert flag(merge, "--dependency") == "afterany:100"
+    assert "--kill-on-invalid-dep=yes" in merge
+    assert merge[-2:] == ["--wrap", "merge-command"]
+
+
+def test_runs_the_last_array_finished_are_not_resubmitted(
+    experiment, tmp_path, sbatch_calls
+):
+    """Only the runs a job's time limit cut short are planned again."""
+    path = write_chain(tmp_path, links=2)
+    plan_file(experiment, tmp_path, 1, "--component", "b")
+    worker = ["sweep", "--plan", str(tmp_path / "plan.pickle"), "--worker-index", "0"]
+    run(experiment, process, worker)
+
+    merge_link(experiment, path)
+
+    shares = pickle.loads(path.with_name("plan.pickle").read_bytes())
+    runs = sum(len(shard) for share in shares for shard in shards_of(share))
+    assert runs == 6
+
+
+def test_a_finished_chain_submits_nothing(experiment, tmp_path, sbatch_calls, capsys):
+    path = write_chain(tmp_path, links=2)
+    run(experiment, process, ["sweep"])
+
+    merge_link(experiment, path)
+
+    assert sbatch_calls() == []
+    assert "every run is stored" in capsys.readouterr().out
+
+
+def test_a_chain_stops_after_its_last_sweep_job(
+    experiment, tmp_path, sbatch_calls, capsys
+):
+    """Runs that never finish are resubmitted at most links - 1 times."""
+    path = write_chain(tmp_path, links=2)
+    merge_link(experiment, path)
+
+    merge_link(experiment, path)
+
+    assert len(sbatch_calls()) == 2
+    assert "used all 2 sweep job(s)" in capsys.readouterr().out
+
+
+def test_a_chain_of_one_sweep_job_never_resubmits(experiment, tmp_path, sbatch_calls):
+    path = write_chain(tmp_path, links=1)
+
+    merge_link(experiment, path)
+
+    assert sbatch_calls() == []
+
+
+def test_a_merge_job_logs_the_jobs_it_submits(experiment, tmp_path, sbatch_calls):
+    path = write_chain(tmp_path, links=2)
+
+    merge_link(experiment, path)
+
+    assert chain.submitted(path) == ["100", "101"]
 
 
 # --- status -----------------------------------------------------------------

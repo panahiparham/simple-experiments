@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from types import FrameType
 
-from experiment import slurm
+from experiment import chain, slurm
 from experiment.design import Component, Experiment
 from experiment.plan import (
     Phase,
@@ -304,6 +304,8 @@ def _sweep_parser() -> argparse.ArgumentParser:
     # A worker of a checkpointed cluster job: runs resume from their
     # checkpoints and stop when the job is about to end.
     parser.add_argument("--checkpoint", action="store_true", help=argparse.SUPPRESS)
+    # A merge job of a checkpointed chain: resubmits the runs left unfinished.
+    parser.add_argument("--chain", default=None, help=argparse.SUPPRESS)
     return parser
 
 
@@ -432,6 +434,68 @@ def _fresh_targets(
     return {c.name: sorted(stored[c.name]) for c in picked}
 
 
+def _merge(experiment: Experiment, args: argparse.Namespace) -> None:
+    """Merge what a cluster sweep's workers wrote."""
+    merged = merge_parts(experiment, args.component)
+    print(f"[{experiment.name}] merged {merged} run(s)")
+    if args.chain is not None:
+        _continue_chain(experiment, Path(args.chain))
+
+
+def _plan(experiment: Experiment, args: argparse.Namespace):
+    """The shards a sweep's arguments still leave to run."""
+    return plan_experiment(
+        experiment,
+        done=completed(experiment),
+        overrides=parse_overrides(args.overrides),
+        components=args.component,
+        shard_size=args.shard_size,
+    )
+
+
+def _write_plan(experiment: Experiment, args: argparse.Namespace):
+    """Write each cluster worker's share of the plan to ``args.write_plan``."""
+    plan = _plan(experiment, args)
+    # One entry per worker, uncapped: a cluster array is sized when it is
+    # submitted, which is before this runs, so every task must find a share
+    # waiting for it even if that share is empty.
+    path = Path(args.write_plan)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    assignments = assign_slots(
+        experiment, plan, max(1, args.num_workers),
+        parallel_shards=args.parallel_shards,
+    )
+    path.write_bytes(pickle.dumps(assignments))
+    runs = sum(len(shard) for shard in plan)
+    print(
+        f"[{experiment.name}] planned {runs} run(s) in {len(plan)} shard(s) "
+        f"for {args.num_workers} worker(s) -> {path}"
+    )
+    return assignments
+
+
+def _continue_chain(experiment: Experiment, path: Path) -> None:
+    """Replan a checkpointed chain's unfinished runs and submit its next link."""
+    spec = chain.read(path)
+    plan_args = _sweep_parser().parse_args(spec.plan)
+    workers = [
+        index
+        for index, phases in enumerate(_write_plan(experiment, plan_args))
+        if phases
+    ]
+    if not workers:
+        print(f"[{experiment.name}] chain finished: every run is stored")
+        return
+    if chain.links_used(path) >= spec.links:
+        print(
+            f"[{experiment.name}] chain used all {spec.links} sweep job(s); the "
+            "runs planned above stay unfinished, their checkpoints kept"
+        )
+        return
+    chain.submit_link(path, workers)
+    print(f"[{experiment.name}] resubmitted worker(s) {workers}")
+
+
 def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
     """Run every outstanding run of an experiment, across a pool of workers.
 
@@ -443,8 +507,7 @@ def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
     args = _sweep_parser().parse_args(argv)
 
     if args.merge_only:
-        merged = merge_parts(experiment, args.component)
-        print(f"[{experiment.name}] merged {merged} run(s)")
+        _merge(experiment, args)
         return
 
     if args.plan is not None:
@@ -470,32 +533,11 @@ def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
         if not _start_fresh(experiment, targets, yes=args.yes):
             return
 
-    plan = plan_experiment(
-        experiment,
-        done=completed(experiment),
-        overrides=parse_overrides(args.overrides),
-        components=args.component,
-        shard_size=args.shard_size,
-    )
-
     if args.write_plan is not None:
-        # One entry per worker, uncapped: a cluster array is sized when it is
-        # submitted, which is before this runs, so every task must find a share
-        # waiting for it even if that share is empty.
-        path = Path(args.write_plan)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        assignments = assign_slots(
-            experiment, plan, max(1, args.num_workers),
-            parallel_shards=args.parallel_shards,
-        )
-        path.write_bytes(pickle.dumps(assignments))
-        runs = sum(len(shard) for shard in plan)
-        print(
-            f"[{experiment.name}] planned {runs} run(s) in {len(plan)} shard(s) "
-            f"for {args.num_workers} worker(s) -> {path}"
-        )
+        _write_plan(experiment, args)
         return
 
+    plan = _plan(experiment, args)
     if not plan:
         print(f"[{experiment.name}] nothing to run; every run is already stored")
         return
@@ -746,7 +788,7 @@ def _dispatch(
         cluster=cluster.name,
         dry_run=cluster.dry_run,
         wip=cluster.wip,
-        checkpoint=checkpoint,
+        links=cluster.chain,
     )
     if args.fresh and not cluster.dry_run:
         _start_fresh(experiment, _fresh_targets(experiment, mode, args), yes=True)

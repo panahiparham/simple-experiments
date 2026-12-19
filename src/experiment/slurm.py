@@ -55,6 +55,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from experiment import chain
 from experiment.design import Experiment, SlurmResources
 from experiment.results import _CLUSTER_MIRROR, _LOCAL_MIRROR
 
@@ -466,6 +467,7 @@ _START_MPS = (
 # How long before its time limit Slurm signals a checkpointed job: long enough for
 # every run the job packs to write a checkpoint of several GB.
 _CHECKPOINT_MARGIN_SECONDS = 15 * 60
+_CHECKPOINT_SIGNAL = f"--signal=B:USR1@{_CHECKPOINT_MARGIN_SECONDS}"
 
 
 def _uses_mps(resources: dict[str, Any]) -> bool:
@@ -552,6 +554,11 @@ def _submit(cfg: ClusterConfig, argv: list[str], *, dry_run: bool) -> str:
     if not job_id:
         raise SystemExit(f"sbatch returned no job id for: {command}")
     return job_id
+
+
+def _write_chain(cfg: ClusterConfig, path: str, spec: chain.Chain) -> None:
+    """Store a checkpointed sweep's chain on the cluster for its merge jobs."""
+    _ssh(cfg, f"printf %s {shlex.quote(chain.dumps(spec))} > {shlex.quote(path)}")
 
 
 def _num_workers(argv: list[str]) -> tuple[int, list[str]]:
@@ -648,6 +655,16 @@ def _idle_components(
     return components
 
 
+def _job_ids(cfg: ClusterConfig, state: dict) -> str:
+    """The dispatched jobs, and those a checkpointed chain's merges added."""
+    jobs = [v for v in state.get("jobs", {}).values() if v]
+    if state.get("links", 1) > 1:
+        log = shlex.quote(f"{state['rundir']}/{chain.JOBS_LOG}")
+        added = _ssh(cfg, f"cat {log} 2>/dev/null || true", check=False)
+        jobs += chain.logged_ids(added)
+    return ",".join(jobs)
+
+
 # --- public API --------------------------------------------------------------------
 
 
@@ -661,7 +678,7 @@ def dispatch(  # noqa: PLR0913
     cluster: str | None = None,
     dry_run: bool = False,
     wip: bool = False,
-    checkpoint: bool = False,
+    links: int = 1,
 ) -> None:
     """Run one of this experiment's modes on the cluster instead of here.
 
@@ -679,9 +696,10 @@ def dispatch(  # noqa: PLR0913
         dry_run: Build and report the jobs without submitting them.
         wip: Run the working tree as it stands, uncommitted and untracked files
             included, instead of requiring it to be clean.
-        checkpoint: Have the sweep's workers resume their runs from
-            checkpoints, and checkpoint them when Slurm signals that the job's
-            time is nearly up.
+        links: How many sweep arrays a sweep may run. Above 1, the workers
+            checkpoint their runs when Slurm signals that the job's time is
+            nearly up, and each merge job resubmits the unfinished runs until
+            ``links`` arrays have run.
 
     Raises:
         SystemExit: If the working tree is dirty without ``wip``, ``sweep`` is
@@ -735,9 +753,11 @@ def dispatch(  # noqa: PLR0913
         raise SystemExit("build_env.sh did not report a venv")
 
     start_mps = _START_MPS if _uses_mps(resources) else ""
+    checkpoint = links > 1
     if mode == "sweep":
         workers, rest = _num_workers(argv)
         plan_file = f"{rundir}/plan.pickle"
+        chain_file = f"{rundir}/chain.json"
         # Deciding a plan and merging sqlite parts never touch a GPU, so neither
         # job may inherit the array's. Otherwise each queues for scarce hardware
         # it cannot use, with the array waiting behind the first of them.
@@ -754,9 +774,6 @@ def dispatch(  # noqa: PLR0913
                                "--num-workers", str(workers), *rest],
                               src_dirs=cfg.src_dirs),
         ), dry_run=dry_run)
-        checkpointing = (
-            [f"--signal=B:USR1@{_CHECKPOINT_MARGIN_SECONDS}"] if checkpoint else []
-        )
         env = (
             {"EXPERIMENT_CODE": sha, "EXPERIMENT_CHECKPOINTS": _remote_checkpoints(cfg)}
             if checkpoint
@@ -764,15 +781,13 @@ def dispatch(  # noqa: PLR0913
         )
         # The filters and overrides in `rest` are baked into the plan already, so
         # a task needs nothing beyond its own index.
-        array = _submit(cfg, _sbatch_argv(
-            cfg, resources,
-            f"--dependency=afterok:{plan or '<plan-id>'}",
-            # Slurm otherwise leaves a job whose dependency failed pending forever.
-            "--kill-on-invalid-dep=yes",
-            f"--array=0-{workers - 1}",
-            "--job-name=sweep",
-            f"--output={rundir}/logs/sweep-%A_%a.out",
-            *checkpointing,
+        sweep_job = chain.Job(
+            flags=[
+                *_sbatch_flags(cfg, resources),
+                "--job-name=sweep",
+                f"--output={rundir}/logs/sweep-%A_%a.out",
+                *([_CHECKPOINT_SIGNAL] if checkpoint else []),
+            ],
             wrap=start_mps + _job_command(
                 rundir, run_py_rel, venv_path, "sweep",
                 [
@@ -781,18 +796,44 @@ def dispatch(  # noqa: PLR0913
                 ],
                 src_dirs=cfg.src_dirs, env=env, replace_shell=checkpoint,
             ),
-        ), dry_run=dry_run)
-        merge = _submit(cfg, _sbatch_argv(
-            cfg, cheap,
-            f"--dependency=afterok:{array or '<array-id>'}",
-            "--kill-on-invalid-dep=yes",
-            "--job-name=merge",
-            f"--output={rundir}/logs/merge-%j.out",
+        )
+        merge_job = chain.Job(
+            flags=[
+                *_sbatch_flags(cfg, cheap),
+                "--job-name=merge",
+                f"--output={rundir}/logs/merge-%j.out",
+            ],
             # Only the components this sweep planned, so it never merges
             # another sweep's parts while that sweep is still writing them.
-            wrap=_job_command(rundir, run_py_rel, venv_path, "sweep",
-                              ["--merge-only", *_component_args(rest)],
-                              src_dirs=cfg.src_dirs),
+            wrap=_job_command(
+                rundir, run_py_rel, venv_path, "sweep",
+                [
+                    "--merge-only", *_component_args(rest),
+                    *(["--chain", chain_file] if checkpoint else []),
+                ],
+                src_dirs=cfg.src_dirs,
+            ),
+        )
+        if checkpoint:
+            _write_chain(cfg, chain_file, chain.Chain(
+                links=links,
+                plan=["--write-plan", plan_file, "--num-workers", str(workers), *rest],
+                sweep=sweep_job,
+                merge=merge_job,
+            ))
+        array = _submit(cfg, chain.sbatch_argv(
+            sweep_job,
+            f"--dependency=afterok:{plan or '<plan-id>'}",
+            # Slurm otherwise leaves a job whose dependency failed pending forever.
+            "--kill-on-invalid-dep=yes",
+            f"--array=0-{workers - 1}",
+        ), dry_run=dry_run)
+        merge = _submit(cfg, chain.sbatch_argv(
+            merge_job,
+            # A chain merges whatever its array finished, however the array ended.
+            f"--dependency={'afterany' if checkpoint else 'afterok'}:"
+            f"{array or '<array-id>'}",
+            "--kill-on-invalid-dep=yes",
         ), dry_run=dry_run)
         jobs = {"plan": plan, "array": array, "merge": merge}
     else:
@@ -816,7 +857,8 @@ def dispatch(  # noqa: PLR0913
     _write_state(label, {
         "runid": runid, "sha": sha, "label": label, "cluster": cfg.name,
         "rundir": rundir,
-        "venv": venv, "venv_path": venv_path, "jobs": jobs, "submitted": _utc(),
+        "venv": venv, "venv_path": venv_path, "jobs": jobs, "links": links,
+        "submitted": _utc(),
     })
     listed = ", ".join(f"{k} {v}" for k, v in jobs.items())
     print(f"[{label}] submitted {listed}\n"
@@ -992,7 +1034,7 @@ def is_queued(*, label: str, config_path: str | Path | None = None) -> bool:
     """
     state = _require_state(label)
     cfg = load_config(config_path, state["cluster"])
-    ids = ",".join(v for v in state.get("jobs", {}).values() if v)
+    ids = _job_ids(cfg, state)
     if not ids:
         raise SystemExit(f"[{label}] no job ids recorded")
     queued = _ssh(cfg, f"squeue -j {shlex.quote(ids)} -h 2>/dev/null || true",
@@ -1029,7 +1071,7 @@ def status(*, label: str, config_path: str | Path | None = None) -> None:
     """
     state = _require_state(label)
     cfg = load_config(config_path, state["cluster"])
-    ids = ",".join(v for v in state.get("jobs", {}).values() if v)
+    ids = _job_ids(cfg, state)
     if not ids:
         raise SystemExit(f"[{label}] no job ids recorded")
 
