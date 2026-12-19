@@ -12,10 +12,12 @@ import argparse
 import dataclasses
 import math
 import pickle
+import signal
 import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from types import FrameType
 
 from experiment import slurm
 from experiment.design import Component, Experiment
@@ -299,10 +301,38 @@ def _sweep_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--merge-only", action="store_true", help=argparse.SUPPRESS
     )
+    # A worker of a checkpointed cluster job: runs resume from their
+    # checkpoints and stop when the job is about to end.
+    parser.add_argument("--checkpoint", action="store_true", help=argparse.SUPPRESS)
     return parser
 
 
-def _run_workers(plan_path: Path, parts: list[str]) -> None:
+class _JobEnd:
+    """Set by the SIGUSR1 Slurm sends a checkpointed job before its time limit,
+    and passed on to the processes running the worker's slots.
+    """
+
+    def __init__(self) -> None:
+        self.ending = False
+        self._children: list[subprocess.Popen] = []
+
+    def __call__(self, signum: int, frame: FrameType | None) -> None:
+        self.ending = True
+        for child in self._children:
+            child.send_signal(signum)
+
+    def adopt(self, child: subprocess.Popen) -> None:
+        self._children.append(child)
+        if self.ending:
+            child.send_signal(signal.SIGUSR1)
+
+    def stop(self) -> bool:
+        return self.ending
+
+
+def _run_workers(
+    plan_path: Path, parts: list[str], job_end: _JobEnd | None = None
+) -> None:
     """Run one child process per worker and wait for all of them.
 
     Each child re-invokes this experiment's ``run.py``, so it inherits whatever
@@ -311,8 +341,10 @@ def _run_workers(plan_path: Path, parts: list[str]) -> None:
     Raises:
         SystemExit: If any worker exits non-zero.
     """
-    children = [
-        subprocess.Popen(
+    checkpoint = ["--checkpoint"] if job_end else []
+    children = []
+    for index, part in enumerate(parts):
+        child = subprocess.Popen(
             [
                 sys.executable,
                 sys.argv[0],
@@ -323,16 +355,20 @@ def _run_workers(plan_path: Path, parts: list[str]) -> None:
                 str(index),
                 "--part",
                 part,
+                *checkpoint,
             ]
         )
-        for index, part in enumerate(parts)
-    ]
+        children.append(child)
+        if job_end:
+            job_end.adopt(child)
     codes = [child.wait() for child in children]
     if any(codes):
         raise SystemExit(f"worker(s) failed with exit codes {codes}")
 
 
-def _run_slots(experiment: Experiment, phase: Phase, part: str) -> None:
+def _run_slots(
+    experiment: Experiment, phase: Phase, part: str, job_end: _JobEnd | None
+) -> None:
     """Run each of a phase's slots in its own process and wait for all of them.
 
     Each slot is handed a one-slot phase, so it runs its shards in turn like any
@@ -344,13 +380,18 @@ def _run_slots(experiment: Experiment, phase: Phase, part: str) -> None:
         pickle.dumps([[Phase(phase.component, (slot,))] for slot in phase.slots])
     )
     try:
-        _run_workers(path, [f"{part}-{index}" for index in range(len(phase.slots))])
+        parts = [f"{part}-{index}" for index in range(len(phase.slots))]
+        _run_workers(path, parts, job_end)
     finally:
         path.unlink(missing_ok=True)
 
 
 def _run_phases(
-    experiment: Experiment, phases: list[Phase], process: Process, part: str
+    experiment: Experiment,
+    phases: list[Phase],
+    process: Process,
+    part: str,
+    job_end: _JobEnd | None = None,
 ) -> tuple[int, int]:
     """Run a worker's phases in turn.
 
@@ -358,13 +399,17 @@ def _run_phases(
         The runs stored and the shards run by this process. Slot processes
         report their own.
     """
+    stop = job_end.stop if job_end else None
     saved = ran = 0
     for phase in phases:
+        if job_end and job_end.ending:
+            break
         if len(phase.slots) == 1:
-            saved += run_shards(experiment, phase.slots[0], process, part=part)
-            ran += len(phase.slots[0])
+            shards = phase.slots[0]
+            saved += run_shards(experiment, shards, process, part=part, stop=stop)
+            ran += len(shards)
             continue
-        _run_slots(experiment, phase, part)
+        _run_slots(experiment, phase, part, job_end)
     return saved, ran
 
 
@@ -408,7 +453,11 @@ def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
         plan = pickle.loads(Path(args.plan).read_bytes())  # noqa: S301
         phases = plan[args.worker_index]
         part = args.part or str(args.worker_index)
-        saved, ran = _run_phases(experiment, phases, process, part)
+        job_end = None
+        if args.checkpoint:
+            job_end = _JobEnd()
+            signal.signal(signal.SIGUSR1, job_end)
+        saved, ran = _run_phases(experiment, phases, process, part, job_end)
         if ran or not phases:
             print(
                 f"[{experiment.name}] worker {part} stored "
