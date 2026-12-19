@@ -10,10 +10,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 ### Added
 
 - `run.py sweep --slurm --chk N` with N above 1 checkpoints runs that would
-  outlast the job. Slurm signals the job 15 minutes before its time limit,
-  `Resume.should_stop()` then returns `True`, and a later `--chk` sweep
-  continues each unfinished run from its checkpoint. It needs a `Resumable`
-  shard function and shards of one run.
+  outlast the job. Slurm signals the job 15 minutes before its time limit and
+  `Resume.should_stop()` then returns `True`. The merge job stores the finished
+  runs and resubmits the unfinished ones, which continue from their
+  checkpoints, until N array jobs have run. `run.py status` lists the
+  resubmitted jobs. It needs a `Resumable` shard function and shards of one run.
 - Checkpoints are kept per run, under
   `<checkpoints>/<experiment>/<component>/<run id>/`.
 

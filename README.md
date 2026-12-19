@@ -168,8 +168,8 @@ time limit:
 run.py sweep --num-workers 6 --slurm --chk 2
 ```
 
-`--chk N` with N above 1 turns checkpointing on; the default of 1 leaves it off.
-It needs a shard function wrapped in `Resumable` and shards of one run, and a
+`--chk N` with N above 1 turns checkpointing on and lets the sweep run up to N
+array jobs; the default of 1 leaves it off. It needs a shard function wrapped in `Resumable` and shards of one run, and a
 dispatch that has neither is refused before anything is submitted.
 
 ```python
@@ -196,9 +196,16 @@ starts. Slurm signals the job 15 minutes before its time limit, after which
 needs to continue and returns `UNFINISHED`. A worker starts no new run once the
 job is ending; those runs stay pending.
 
-A later `--chk` sweep from the same commit continues each unfinished run from
-its checkpoint. A checkpoint written by another commit is discarded and its run
-starts over. A run's checkpoint is deleted once its result is stored.
+The merge job runs however the array ended. It stores the finished runs, then
+submits a new array for the unfinished ones and a merge job after it, until N
+arrays have run. Each run continues from its checkpoint. `run.py status` lists
+these later jobs too, and `run.py sweep --slurm` refuses to dispatch the same
+components again while any of them is queued or running.
+
+A run still unfinished after N arrays keeps its checkpoint. A later `--chk`
+sweep from the same commit continues it. A checkpoint written by another commit
+is discarded and its run starts over. A run's checkpoint is deleted once its
+result is stored.
 
 Without `--chk`, and locally, a `Resumable` shard function computes each run
 in one go, with a scratch folder that is deleted afterwards.
@@ -448,6 +455,7 @@ scheduler does not track job or publish identity beyond that.
 | `experiment.checkpoints` | `Resume`, `UNFINISHED` and per-run checkpoint folders |
 | `experiment.commands` | `run`, the CLI every `run.py` shares |
 | `experiment.slurm` | cluster dispatch, fetch, queue, logs, and `setup` |
+| `experiment.chain` | the jobs a `--chk` sweep's merge job resubmits |
 | `experiment.weekly` | stateless scheduler for a recurring benchmark run |
 
 ## Tests
