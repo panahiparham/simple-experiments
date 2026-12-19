@@ -14,11 +14,10 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from experiment import checkpoints
 from experiment.checkpoints import Resume, Unfinished
 from experiment.design import Experiment
 from experiment.plan import Shard
-from experiment.results import ResultWriter, completed
+from experiment.results import ResultWriter
 
 __all__ = ["Process", "Resumable", "ResumableShardFn", "ShardFn", "run_shards"]
 
@@ -64,7 +63,6 @@ def run_shards(
     process: Process,
     *,
     part: str = "0",
-    one_chunk: bool = False,
 ) -> int:
     """Compute a list of shards and store their results.
 
@@ -72,8 +70,7 @@ def run_shards(
     interrupted keeps everything its finished shards produced.
 
     A checkpointed experiment's shards are computed in one go, as a single
-    chunk with a scratch folder that is deleted afterwards, unless
-    ``one_chunk`` makes this a cluster job of a chain.
+    chunk with a scratch folder that is deleted afterwards.
 
     Args:
         experiment: The experiment the shards belong to.
@@ -81,10 +78,6 @@ def run_shards(
         process: The project's shard function, wrapped in :class:`Resumable`
             exactly when the experiment has checkpointing.
         part: Names the part this worker writes to.
-        one_chunk: With checkpointing, compute one more of each shard's chunks
-            from its checkpoint, as a cluster job of a chain does. Shards
-            whose runs are already stored are skipped, and a shard's
-            checkpoints are deleted once its results are stored.
 
     Returns:
         The number of runs stored.
@@ -100,8 +93,6 @@ def run_shards(
                 f"experiment {experiment.name!r} has no checkpointing, so its "
                 "shard function must not be wrapped in Resumable"
             )
-        if one_chunk:
-            return _advance_shards(experiment, shards, process, part)
         return _run_in_one_go(experiment, shards, process, part)
     if experiment.checkpointing is not None:
         raise ValueError(
@@ -135,30 +126,4 @@ def _run_in_one_go(
                     "its only chunk"
                 )
             saved += writer.save(shard, list(results))
-    return saved
-
-
-def _advance_shards(
-    experiment: Experiment, shards: Sequence[Shard], process: Resumable, part: str
-):
-    """Compute one more chunk of each shard, storing those that finish."""
-    checkpointing = experiment.checkpointing
-    if checkpointing is None:
-        raise ValueError(f"experiment {experiment.name!r} has no checkpointing")
-
-    saved = 0
-    done = completed(experiment)
-    with ResultWriter(experiment, part) as writer:
-        for shard in shards:
-            if all(run.id in done[shard.component] for run in shard.runs):
-                checkpoints.discard(experiment, shard)
-                continue
-            record = experiment.component(shard.component).record
-            directory = checkpoints.prepare(experiment, shard)
-            resume = Resume(directory, checkpointing.chunks)
-            results = process.process(shard.configs, shard.seeds, record, resume)
-            if isinstance(results, Unfinished):
-                continue
-            saved += writer.save(shard, list(results))
-            checkpoints.discard(experiment, shard)
     return saved
