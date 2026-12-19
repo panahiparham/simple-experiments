@@ -159,6 +159,50 @@ run.py sweep --fresh --yes                              # every stored result
 
 With `--slurm`, the results are deleted both locally and on the cluster.
 
+### Checkpoint runs past a job's time limit
+
+A cluster sweep can checkpoint runs that would not finish within the job's
+time limit:
+
+```bash
+run.py sweep --num-workers 6 --slurm --chk 2
+```
+
+`--chk N` with N above 1 turns checkpointing on; the default of 1 leaves it off.
+It needs a shard function wrapped in `Resumable` and shards of one run, and a
+dispatch that has neither is refused before anything is submitted.
+
+```python
+from experiment import Resumable, UNFINISHED
+
+
+def process_shard(configs, seeds, record, resume):
+    state = load(resume.directory) or start(configs, seeds)
+    while not finished(state):
+        state = advance(state)
+        if resume.should_stop():
+            save(state, resume.directory)
+            return UNFINISHED
+    return results(state)
+
+
+if __name__ == "__main__":
+    run(EXPERIMENT, Resumable(process_shard))
+```
+
+`resume.directory` is the run's own checkpoint folder, empty when the run
+starts. Slurm signals the job 15 minutes before its time limit, after which
+`resume.should_stop()` returns `True`. The function then writes whatever it
+needs to continue and returns `UNFINISHED`. A worker starts no new run once the
+job is ending; those runs stay pending.
+
+A later `--chk` sweep from the same commit continues each unfinished run from
+its checkpoint. A checkpoint written by another commit is discarded and its run
+starts over. A run's checkpoint is deleted once its result is stored.
+
+Without `--chk`, and locally, a `Resumable` shard function computes each run
+in one go, with a scratch folder that is deleted afterwards.
+
 ### Sync with the cluster
 
 `run.py sync` mirrors the cluster's results into `results/cluster/<name>/`,
@@ -296,7 +340,7 @@ asks for a GPU. The shards a worker runs in parallel (`parallel_shards`) then
 share the GPU through it and run their kernels at the same time, instead of
 taking turns. Each job gets its own server, which stops when the job ends.
 
-`checkpoints` is where checkpointed experiments keep their checkpoints between
+`checkpoints` is where `--chk` sweeps keep their runs' checkpoints between
 jobs. They can be large, so it may name scratch space; like `root`, it may use
 variables the cluster's shell expands.
 
@@ -401,6 +445,7 @@ scheduler does not track job or publish identity beyond that.
 | `experiment.plan` | sweep expansion, shards, planning, worker assignment |
 | `experiment.results` | the per-component store, parts, mirrors, the read API |
 | `experiment.runner` | the loop that hands shards to the shard function |
+| `experiment.checkpoints` | `Resume`, `UNFINISHED` and per-run checkpoint folders |
 | `experiment.commands` | `run`, the CLI every `run.py` shares |
 | `experiment.slurm` | cluster dispatch, fetch, queue, logs, and `setup` |
 | `experiment.weekly` | stateless scheduler for a recurring benchmark run |
