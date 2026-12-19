@@ -1319,6 +1319,39 @@ def test_a_chain_runs_at_most_chk_sweep_jobs(cluster, repo, sbatch_calls):
     assert json.loads((repo / ".cluster" / "toy.json").read_text())["links"] == 3
 
 
+@pytest.fixture
+def chain_in_progress(cluster, repo, tmp_path, monkeypatch):
+    """A chain whose dispatched jobs are done and whose second merge job, which
+    a merge job submitted, is still running.
+    """
+    cluster()
+    rundir = tmp_path / "rundir"
+    rundir.mkdir()
+    (rundir / chain.JOBS_LOG).write_text("sweep 201\nmerge 202\n")
+    state = repo / ".cluster" / "toy.json"
+    state.parent.mkdir()
+    state.write_text(json.dumps({
+        "runid": "toy_x", "cluster": "cedar", "rundir": str(rundir), "links": 2,
+        "jobs": {"plan": "1", "array": "2", "merge": "3"},
+    }))
+    bin_dir = tmp_path / "squeue-bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "squeue"
+    fake.write_text('#!/bin/sh\ncase "$*" in *202*) echo "202 merge RUNNING";; esac\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_a_chain_is_queued_while_a_resubmitted_job_is(chain_in_progress):
+    assert slurm.is_queued(label="toy")
+
+
+def test_status_lists_the_jobs_a_chain_resubmitted(chain_in_progress, capsys):
+    slurm.status(label="toy")
+
+    assert "toy_x -> 1,2,3,201,202" in capsys.readouterr().out
+
+
 CHECKPOINTED_RUN_PY = """\
 from pathlib import Path
 
