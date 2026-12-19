@@ -432,6 +432,38 @@ def _fresh_targets(
     return {c.name: sorted(stored[c.name]) for c in picked}
 
 
+def _plan(experiment: Experiment, args: argparse.Namespace):
+    """The shards a sweep's arguments still leave to run."""
+    return plan_experiment(
+        experiment,
+        done=completed(experiment),
+        overrides=parse_overrides(args.overrides),
+        components=args.component,
+        shard_size=args.shard_size,
+    )
+
+
+def _write_plan(experiment: Experiment, args: argparse.Namespace):
+    """Write each cluster worker's share of the plan to ``args.write_plan``."""
+    plan = _plan(experiment, args)
+    # One entry per worker, uncapped: a cluster array is sized when it is
+    # submitted, which is before this runs, so every task must find a share
+    # waiting for it even if that share is empty.
+    path = Path(args.write_plan)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    assignments = assign_slots(
+        experiment, plan, max(1, args.num_workers),
+        parallel_shards=args.parallel_shards,
+    )
+    path.write_bytes(pickle.dumps(assignments))
+    runs = sum(len(shard) for shard in plan)
+    print(
+        f"[{experiment.name}] planned {runs} run(s) in {len(plan)} shard(s) "
+        f"for {args.num_workers} worker(s) -> {path}"
+    )
+    return assignments
+
+
 def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
     """Run every outstanding run of an experiment, across a pool of workers.
 
@@ -470,32 +502,11 @@ def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
         if not _start_fresh(experiment, targets, yes=args.yes):
             return
 
-    plan = plan_experiment(
-        experiment,
-        done=completed(experiment),
-        overrides=parse_overrides(args.overrides),
-        components=args.component,
-        shard_size=args.shard_size,
-    )
-
     if args.write_plan is not None:
-        # One entry per worker, uncapped: a cluster array is sized when it is
-        # submitted, which is before this runs, so every task must find a share
-        # waiting for it even if that share is empty.
-        path = Path(args.write_plan)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        assignments = assign_slots(
-            experiment, plan, max(1, args.num_workers),
-            parallel_shards=args.parallel_shards,
-        )
-        path.write_bytes(pickle.dumps(assignments))
-        runs = sum(len(shard) for shard in plan)
-        print(
-            f"[{experiment.name}] planned {runs} run(s) in {len(plan)} shard(s) "
-            f"for {args.num_workers} worker(s) -> {path}"
-        )
+        _write_plan(experiment, args)
         return
 
+    plan = _plan(experiment, args)
     if not plan:
         print(f"[{experiment.name}] nothing to run; every run is already stored")
         return
