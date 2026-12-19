@@ -608,6 +608,10 @@ class _Cluster:
     name: str | None = None
 
 
+# The cluster flags that take a value, each with what its error calls that value.
+_CLUSTER_VALUES = {"--slurm-config": "a path", "--cluster": "a name"}
+
+
 def _split_cluster_flags(argv: list[str]) -> tuple[list[str], _Cluster]:
     """Split the cluster flags out of ``argv``, leaving the mode's own.
 
@@ -620,36 +624,33 @@ def _split_cluster_flags(argv: list[str]) -> tuple[list[str], _Cluster]:
     """
     rest: list[str] = []
     enabled = dry_run = wip = False
-    config: str | None = None
-    name: str | None = None
+    values: dict[str, str] = {}
     index = 0
     while index < len(argv):
         argument = argv[index]
+        flag = argument.split("=", 1)[0]
         if argument == "--slurm":
             enabled = True
         elif argument == "--slurm-dry-run":
             enabled = dry_run = True  # implies --slurm; passing both is redundant
         elif argument == "--wip":
             wip = True
-        elif argument == "--slurm-config":
+        elif argument in _CLUSTER_VALUES:
             index += 1
             if index >= len(argv):
-                raise SystemExit("--slurm-config needs a path")
-            config = argv[index]
-        elif argument.startswith("--slurm-config="):
-            config = argument.split("=", 1)[1]
-        elif argument == "--cluster":
-            index += 1
-            if index >= len(argv):
-                raise SystemExit("--cluster needs a name")
-            name = argv[index]
-        elif argument.startswith("--cluster="):
-            name = argument.split("=", 1)[1]
+                raise SystemExit(f"{argument} needs {_CLUSTER_VALUES[argument]}")
+            values[argument] = argv[index]
+        elif flag in _CLUSTER_VALUES:
+            values[flag] = argument.split("=", 1)[1]
         else:
             rest.append(argument)
         index += 1
     return rest, _Cluster(
-        enabled=enabled, dry_run=dry_run, config=config, wip=wip, name=name
+        enabled=enabled,
+        dry_run=dry_run,
+        config=values.get("--slurm-config"),
+        wip=wip,
+        name=values.get("--cluster"),
     )
 
 
