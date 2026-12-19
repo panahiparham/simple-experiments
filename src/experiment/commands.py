@@ -12,10 +12,12 @@ import argparse
 import dataclasses
 import math
 import pickle
+import signal
 import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from types import FrameType
 
 from experiment import slurm
 from experiment.design import Component, Experiment
@@ -36,7 +38,7 @@ from experiment.results import (
     merge_parts,
     stored_runs,
 )
-from experiment.runner import Process, run_shards
+from experiment.runner import Process, Resumable, run_shards
 
 __all__ = ["parse_overrides", "run"]
 
@@ -160,15 +162,7 @@ def _single_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=0)
     _add_override_flag(parser)
     _add_fresh_flags(parser)
-    _add_one_chunk_flag(parser)
     return parser
-
-
-def _add_one_chunk_flag(parser: argparse.ArgumentParser) -> None:
-    """Add ``--one-chunk``: compute one chunk of each checkpointed shard, as a
-    cluster job of a chain does. Set by the launcher, not by hand.
-    """
-    parser.add_argument("--one-chunk", action="store_true", help=argparse.SUPPRESS)
 
 
 def _single_only(experiment: Experiment, args: argparse.Namespace) -> Component:
@@ -201,7 +195,7 @@ def _single(experiment: Experiment, process: Process, argv: list[str]) -> None:
         print(f"{label} seed {args.seed} is already stored")
         return
 
-    saved = run_shards(experiment, shards, process, one_chunk=args.one_chunk)
+    saved = run_shards(experiment, shards, process)
     merge_parts(experiment, [only.name])
     print(f"{label} stored {saved} run(s) for seed {args.seed}")
 
@@ -307,12 +301,37 @@ def _sweep_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--merge-only", action="store_true", help=argparse.SUPPRESS
     )
-    _add_one_chunk_flag(parser)
+    # A worker of a checkpointed cluster job: runs resume from their
+    # checkpoints and stop when the job is about to end.
+    parser.add_argument("--checkpoint", action="store_true", help=argparse.SUPPRESS)
     return parser
 
 
+class _JobEnd:
+    """Set by the SIGUSR1 Slurm sends a checkpointed job before its time limit,
+    and passed on to the processes running the worker's slots.
+    """
+
+    def __init__(self) -> None:
+        self.ending = False
+        self._children: list[subprocess.Popen] = []
+
+    def __call__(self, signum: int, frame: FrameType | None) -> None:
+        self.ending = True
+        for child in self._children:
+            child.send_signal(signum)
+
+    def adopt(self, child: subprocess.Popen) -> None:
+        self._children.append(child)
+        if self.ending:
+            child.send_signal(signal.SIGUSR1)
+
+    def stop(self) -> bool:
+        return self.ending
+
+
 def _run_workers(
-    plan_path: Path, parts: list[str], *, one_chunk: bool = False
+    plan_path: Path, parts: list[str], job_end: _JobEnd | None = None
 ) -> None:
     """Run one child process per worker and wait for all of them.
 
@@ -322,8 +341,10 @@ def _run_workers(
     Raises:
         SystemExit: If any worker exits non-zero.
     """
-    children = [
-        subprocess.Popen(
+    checkpoint = ["--checkpoint"] if job_end else []
+    children = []
+    for index, part in enumerate(parts):
+        child = subprocess.Popen(
             [
                 sys.executable,
                 sys.argv[0],
@@ -334,18 +355,19 @@ def _run_workers(
                 str(index),
                 "--part",
                 part,
-                *(["--one-chunk"] if one_chunk else []),
+                *checkpoint,
             ]
         )
-        for index, part in enumerate(parts)
-    ]
+        children.append(child)
+        if job_end:
+            job_end.adopt(child)
     codes = [child.wait() for child in children]
     if any(codes):
         raise SystemExit(f"worker(s) failed with exit codes {codes}")
 
 
 def _run_slots(
-    experiment: Experiment, phase: Phase, part: str, one_chunk: bool
+    experiment: Experiment, phase: Phase, part: str, job_end: _JobEnd | None
 ) -> None:
     """Run each of a phase's slots in its own process and wait for all of them.
 
@@ -358,11 +380,8 @@ def _run_slots(
         pickle.dumps([[Phase(phase.component, (slot,))] for slot in phase.slots])
     )
     try:
-        _run_workers(
-            path,
-            [f"{part}-{index}" for index in range(len(phase.slots))],
-            one_chunk=one_chunk,
-        )
+        parts = [f"{part}-{index}" for index in range(len(phase.slots))]
+        _run_workers(path, parts, job_end)
     finally:
         path.unlink(missing_ok=True)
 
@@ -372,7 +391,7 @@ def _run_phases(
     phases: list[Phase],
     process: Process,
     part: str,
-    one_chunk: bool = False,
+    job_end: _JobEnd | None = None,
 ) -> tuple[int, int]:
     """Run a worker's phases in turn.
 
@@ -380,15 +399,17 @@ def _run_phases(
         The runs stored and the shards run by this process. Slot processes
         report their own.
     """
+    stop = job_end.stop if job_end else None
     saved = ran = 0
     for phase in phases:
+        if job_end and job_end.ending:
+            break
         if len(phase.slots) == 1:
-            saved += run_shards(
-                experiment, phase.slots[0], process, part=part, one_chunk=one_chunk
-            )
-            ran += len(phase.slots[0])
+            shards = phase.slots[0]
+            saved += run_shards(experiment, shards, process, part=part, stop=stop)
+            ran += len(shards)
             continue
-        _run_slots(experiment, phase, part, one_chunk)
+        _run_slots(experiment, phase, part, job_end)
     return saved, ran
 
 
@@ -432,7 +453,11 @@ def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
         plan = pickle.loads(Path(args.plan).read_bytes())  # noqa: S301
         phases = plan[args.worker_index]
         part = args.part or str(args.worker_index)
-        saved, ran = _run_phases(experiment, phases, process, part, args.one_chunk)
+        job_end = None
+        if args.checkpoint:
+            job_end = _JobEnd()
+            signal.signal(signal.SIGUSR1, job_end)
+        saved, ran = _run_phases(experiment, phases, process, part, job_end)
         if ran or not phases:
             print(
                 f"[{experiment.name}] worker {part} stored "
@@ -581,6 +606,15 @@ class _Cluster:
     config: str | None = None
     wip: bool = False
     name: str | None = None
+    chain: int = 1
+
+
+# The cluster flags that take a value, each with what its error calls that value.
+_CLUSTER_VALUES = {
+    "--slurm-config": "a path",
+    "--cluster": "a name",
+    "--chk": "the most jobs a run may take",
+}
 
 
 def _split_cluster_flags(argv: list[str]) -> tuple[list[str], _Cluster]:
@@ -590,42 +624,47 @@ def _split_cluster_flags(argv: list[str]) -> tuple[list[str], _Cluster]:
     can never be consumed, reordered or prefix-abbreviated on their way through.
 
     Raises:
-        SystemExit: If ``--slurm-config`` or ``--cluster`` is given without a
-            value.
+        SystemExit: If ``--slurm-config``, ``--cluster`` or ``--chk`` is given
+            without a value, or ``--chk`` with one that is not a count of at
+            least 1.
     """
     rest: list[str] = []
     enabled = dry_run = wip = False
-    config: str | None = None
-    name: str | None = None
+    values: dict[str, str] = {}
     index = 0
     while index < len(argv):
         argument = argv[index]
+        flag = argument.split("=", 1)[0]
         if argument == "--slurm":
             enabled = True
         elif argument == "--slurm-dry-run":
             enabled = dry_run = True  # implies --slurm; passing both is redundant
         elif argument == "--wip":
             wip = True
-        elif argument == "--slurm-config":
+        elif argument in _CLUSTER_VALUES:
             index += 1
             if index >= len(argv):
-                raise SystemExit("--slurm-config needs a path")
-            config = argv[index]
-        elif argument.startswith("--slurm-config="):
-            config = argument.split("=", 1)[1]
-        elif argument == "--cluster":
-            index += 1
-            if index >= len(argv):
-                raise SystemExit("--cluster needs a name")
-            name = argv[index]
-        elif argument.startswith("--cluster="):
-            name = argument.split("=", 1)[1]
+                raise SystemExit(f"{argument} needs {_CLUSTER_VALUES[argument]}")
+            values[argument] = argv[index]
+        elif flag in _CLUSTER_VALUES:
+            values[flag] = argument.split("=", 1)[1]
         else:
             rest.append(argument)
         index += 1
     return rest, _Cluster(
-        enabled=enabled, dry_run=dry_run, config=config, wip=wip, name=name
+        enabled=enabled,
+        dry_run=dry_run,
+        config=values.get("--slurm-config"),
+        wip=wip,
+        name=values.get("--cluster"),
+        chain=_chain(values.get("--chk", "1")),
     )
+
+
+def _chain(text: str) -> int:
+    if not text.isdigit() or int(text) < 1:
+        raise SystemExit(f"--chk needs a count of at least 1; got {text!r}")
+    return int(text)
 
 
 def _require_wip_dispatch(
@@ -635,6 +674,10 @@ def _require_wip_dispatch(
     if cluster.wip and not (cluster.enabled and mode in ("single", "sweep")):
         raise SystemExit(
             f"[{experiment.name}] --wip only applies to single or sweep with --slurm"
+        )
+    if cluster.chain > 1 and not (cluster.enabled and mode == "sweep"):
+        raise SystemExit(
+            f"[{experiment.name}] --chk only applies to sweep with --slurm"
         )
 
 
@@ -657,8 +700,28 @@ def _sync(experiment: Experiment, cluster: _Cluster, argv: list[str]) -> None:
     print(f"[{experiment.name}] mirrored the cluster's results")
 
 
+def _require_checkpointable(
+    experiment: Experiment, process: Process, args: argparse.Namespace
+) -> None:
+    """Refuse ``--chk`` for a sweep whose runs cannot each checkpoint alone."""
+    label = experiment.name
+    if not isinstance(process, Resumable):
+        raise SystemExit(f"[{label}] --chk needs a Resumable shard function")
+    for component in _select(experiment, args.component):
+        size = args.shard_size or component.shard_size
+        if size != 1:
+            raise SystemExit(
+                f"[{label}] --chk needs shards of one run; component "
+                f"{component.name!r} has shard_size={size}"
+            )
+
+
 def _dispatch(
-    experiment: Experiment, cluster: _Cluster, mode: str, argv: list[str]
+    experiment: Experiment,
+    process: Process,
+    cluster: _Cluster,
+    mode: str,
+    argv: list[str],
 ) -> None:
     """Run ``single`` or ``sweep`` on the cluster.
 
@@ -667,6 +730,9 @@ def _dispatch(
     """
     parser = _single_parser() if mode == "single" else _sweep_parser()
     args = parser.parse_args(argv)
+    checkpoint = cluster.chain > 1
+    if checkpoint:
+        _require_checkpointable(experiment, process, args)
     if args.fresh and not args.yes:
         _start_fresh(experiment, _fresh_targets(experiment, mode, args), yes=False)
         return
@@ -680,6 +746,7 @@ def _dispatch(
         cluster=cluster.name,
         dry_run=cluster.dry_run,
         wip=cluster.wip,
+        checkpoint=checkpoint,
     )
     if args.fresh and not cluster.dry_run:
         _start_fresh(experiment, _fresh_targets(experiment, mode, args), yes=True)
@@ -738,7 +805,7 @@ def run(
             raise SystemExit(
                 f"[{experiment.name}] {mode} runs here, not on the cluster"
             )
-        _dispatch(experiment, cluster, mode, rest)
+        _dispatch(experiment, process, cluster, mode, rest)
         return
 
     if mode == "single":

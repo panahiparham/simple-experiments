@@ -8,12 +8,15 @@ only happens across processes.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 import pickle
+import signal
 import subprocess
 import sys
 import textwrap
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -32,6 +35,7 @@ from experiment.results import (
     load_runs,
     stored_runs,
 )
+from experiment.runner import Resumable
 
 PACKAGE_ROOT = Path(experiment_package.__file__).resolve().parents[1]
 
@@ -134,6 +138,66 @@ def test_a_dispatch_is_not_wip_by_default():
 def test_wip_is_refused_where_it_would_do_nothing(experiment, argv):
     with pytest.raises(SystemExit, match="--wip only applies"):
         run(experiment, refuse, argv)
+
+
+def test_chk_is_taken_out_of_a_modes_arguments():
+    rest, cluster = _split_cluster_flags(["sweep", "--slurm", "--chk=3", "--seed"])
+
+    assert rest == ["sweep", "--seed"]
+    assert cluster.chain == 3
+
+
+def test_a_dispatch_does_not_checkpoint_by_default():
+    _, cluster = _split_cluster_flags(["sweep", "--slurm"])
+
+    assert cluster.chain == 1
+
+
+@pytest.mark.parametrize("argv", [
+    ["sweep", "--slurm", "--chk"],
+    ["sweep", "--slurm", "--chk", "0"],
+    ["sweep", "--slurm", "--chk=x"],
+])
+def test_chk_needs_a_count_of_at_least_one(argv):
+    with pytest.raises(SystemExit, match="--chk needs"):
+        _split_cluster_flags(argv)
+
+
+@pytest.mark.parametrize("argv", [
+    ["sweep", "--chk", "2"],
+    ["single", "--slurm", "--chk", "2"],
+])
+def test_chk_is_refused_where_it_would_do_nothing(experiment, argv):
+    """Only a cluster sweep has a job that ends before its runs do."""
+    with pytest.raises(SystemExit, match="--chk only applies"):
+        run(experiment, Resumable(refuse_resumable), argv)
+
+
+def refuse_resumable(configs, seeds, record, resume):
+    raise AssertionError("nothing should have been computed")
+
+
+def test_chk_needs_a_resumable_shard_function(experiment):
+    """A plain shard function cannot checkpoint, so its runs would be lost at
+    the end of every job.
+    """
+    with pytest.raises(SystemExit, match="needs a Resumable shard function"):
+        run(experiment, refuse, ["sweep", "--slurm", "--chk", "2", "--component", "b"])
+
+
+@pytest.mark.parametrize("selection", [
+    ["--component", "a"],
+    ["--component", "b", "--shard-size", "2"],
+], ids=["component", "override"])
+def test_chk_needs_shards_of_one_run(experiment, selection):
+    """Checkpoints are kept per run, so a shard of several runs is refused
+    before anything is submitted, whether it comes from the component or
+    the command line.
+    """
+    argv = ["sweep", "--slurm", "--chk", "2", *selection]
+
+    with pytest.raises(SystemExit, match="needs shards of one run"):
+        run(experiment, Resumable(refuse_resumable), argv)
 
 
 # --- single -----------------------------------------------------------------
@@ -756,18 +820,17 @@ def test_a_failing_slot_keeps_its_siblings_results(
     assert "4 run(s), 2 done, 2 pending" in invoke(slotted_run_py, "status")
 
 
-# --- checkpointing --------------------------------------------------------------
+# --- resumable shard functions --------------------------------------------------
 
 
-CHUNKED_RUN_PY = '''\
+RESUMABLE_RUN_PY = '''\
 import dataclasses
 from pathlib import Path
 
 import numpy as np
 
-from experiment.checkpoints import UNFINISHED
 from experiment.commands import run
-from experiment.design import Checkpointing, Component, Experiment
+from experiment.design import Component, Experiment
 from experiment.runner import Resumable
 
 
@@ -777,11 +840,6 @@ class Cfg:
 
 
 def process(configs, seeds, record, resume):
-    done_file = resume.directory / "done"
-    done = int(done_file.read_text()) + 1 if done_file.exists() else 1
-    if done < resume.chunks:
-        done_file.write_text(str(done))
-        return UNFINISHED
     return [{"reward": (np.arange(2), np.arange(2.0) + s)} for s in seeds]
 
 
@@ -792,7 +850,6 @@ EXPERIMENT = Experiment(
         Component(name="a", config=Cfg(), seeds=[0, 1, 2, 3], shard_size=1,
                   parallel_shards=2),
     ],
-    checkpointing=Checkpointing(chunks=2),
 )
 
 if __name__ == "__main__":
@@ -801,50 +858,109 @@ if __name__ == "__main__":
 
 
 @pytest.fixture
-def chunked_run_py(tmp_path) -> Path:
+def resumable_run_py(tmp_path) -> Path:
     script = tmp_path / "run.py"
-    script.write_text(textwrap.dedent(CHUNKED_RUN_PY))
+    script.write_text(textwrap.dedent(RESUMABLE_RUN_PY))
     return script
 
 
-def test_a_local_checkpointed_sweep_runs_each_run_in_one_go(chunked_run_py):
-    """Without a cluster chain, a sweep computes each run as one chunk."""
-    invoke(chunked_run_py, "sweep", "--num-workers", "2")
+def test_a_local_resumable_sweep_runs_each_run_in_one_go(resumable_run_py):
+    """Without a cluster job to resume in, a sweep computes each run in one go."""
+    invoke(resumable_run_py, "sweep", "--num-workers", "2")
 
-    assert "4 run(s), 4 done, 0 pending" in invoke(chunked_run_py, "status")
+    assert "4 run(s), 4 done, 0 pending" in invoke(resumable_run_py, "status")
 
 
-def test_a_one_chunk_single_leaves_its_run_unfinished(
-    chunked_run_py, tmp_path, monkeypatch
-):
-    """A cluster job of a chain computes one chunk and leaves the rest to the
-    next job, so a run of two chunks is stored by the second single.
+STOPPABLE_RUN_PY = '''\
+import dataclasses
+import time
+from pathlib import Path
+
+from experiment.checkpoints import UNFINISHED
+from experiment.commands import run
+from experiment.design import Component, Experiment
+from experiment.runner import Resumable
+
+
+@dataclasses.dataclass(frozen=True)
+class Cfg:
+    LR: float = 1e-3
+
+
+def process(configs, seeds, record, resume):
+    started = Path(__file__).parent / "started"
+    started.mkdir(exist_ok=True)
+    (started / str(seeds[0])).touch()
+    while not resume.should_stop():
+        time.sleep(0.01)
+    (resume.directory / "state").write_text("halfway")
+    return UNFINISHED
+
+
+EXPERIMENT = Experiment(
+    name="toy",
+    results_dir=Path(__file__).parent / "results",
+    components=[
+        Component(name="a", config=Cfg(), seeds=[0, 1, 2, 3], shard_size=1,
+                  parallel_shards=2),
+    ],
+)
+
+if __name__ == "__main__":
+    run(EXPERIMENT, Resumable(process))
+'''
+
+
+@pytest.fixture
+def stoppable_run_py(tmp_path) -> Path:
+    script = tmp_path / "run.py"
+    script.write_text(textwrap.dedent(STOPPABLE_RUN_PY))
+    return script
+
+
+def wait_for(condition, timeout=60.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out waiting"
+        time.sleep(0.05)
+
+
+def test_sigusr1_checkpoints_the_runs_of_every_slot(stoppable_run_py, tmp_path):
+    """Slurm signals only the job's own process, which must pass the signal on
+    to its slot processes, so every running run checkpoints and no new run
+    starts before the job ends.
     """
-    monkeypatch.setenv("EXPERIMENT_CHECKPOINTS", str(tmp_path / "checkpoints"))
-    first = invoke(chunked_run_py, "single", "--component", "a", "--one-chunk")
-    second = invoke(chunked_run_py, "single", "--component", "a", "--one-chunk")
-
-    assert "stored 0 run(s)" in first
-    assert "stored 1 run(s)" in second
-
-
-def test_one_chunk_reaches_a_workers_parallel_slots(
-    chunked_run_py, tmp_path, monkeypatch
-):
-    """Slots run in processes of their own, which must also stop after one
-    chunk, or a chain's first job would compute its runs in one go.
-    """
-    monkeypatch.setenv("EXPERIMENT_CHECKPOINTS", str(tmp_path / "checkpoints"))
+    root = tmp_path / "checkpoints"
     plan = tmp_path / "plan.pickle"
-    invoke(chunked_run_py, "sweep", "--write-plan", str(plan), "--num-workers", "1")
-    worker = ["sweep", "--plan", str(plan), "--worker-index", "0", "--one-chunk"]
+    invoke(stoppable_run_py, "sweep", "--write-plan", str(plan), "--num-workers", "1")
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(PACKAGE_ROOT),
+        "EXPERIMENT_CHECKPOINTS": str(root),
+    }
+    worker = subprocess.Popen(
+        [
+            sys.executable, str(stoppable_run_py), "sweep", "--plan", str(plan),
+            "--worker-index", "0", "--checkpoint",
+        ],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True,
+    )
+    started = tmp_path / "started"
+    try:
+        wait_for(lambda: started.is_dir() and len(list(started.iterdir())) == 2)
 
-    invoke(chunked_run_py, *worker)
-    after_one = invoke(chunked_run_py, "status")
-    invoke(chunked_run_py, *worker)
+        worker.send_signal(signal.SIGUSR1)
+        _, err = worker.communicate(timeout=60)
+    finally:
+        # Slots that never hear the signal would otherwise spin on forever.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(worker.pid, signal.SIGKILL)
 
-    assert "4 run(s), 0 done, 4 pending" in after_one
-    assert "4 run(s), 4 done, 0 pending" in invoke(chunked_run_py, "status")
+    assert worker.returncode == 0, err
+    assert len(list(started.iterdir())) == 2
+    assert len(list(root.glob("toy/a/*/state"))) == 2
+    assert "4 run(s), 0 done, 4 pending" in invoke(stoppable_run_py, "status")
 
 
 # --- merging only what was run ----------------------------------------------------
