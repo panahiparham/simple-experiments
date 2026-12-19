@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import subprocess
@@ -11,7 +10,7 @@ import pytest
 
 from experiment import slurm
 from experiment.commands import run
-from experiment.design import Checkpointing, Component, Experiment, SlurmResources
+from experiment.design import Component, Experiment, SlurmResources
 from experiment.results import _connect_write, _ensure_table, _query_ro, completed
 
 
@@ -1171,34 +1170,8 @@ def test_a_dispatch_that_recorded_no_job_ids_is_refused(cluster, repo):
         slurm.is_queued(label="toy")
 
 
-# --- checkpointing ---------------------------------------------------------------
-
-
 def submitted(out: str) -> list[str]:
     return [line for line in out.strip().splitlines() if line.startswith("sbatch")]
-
-
-def test_a_checkpointed_sweep_runs_each_run_in_one_go(cluster, repo, capsys):
-    """Checkpointing no longer chains jobs, so a checkpointed sweep gets the
-    same plan, array and merge as any other.
-    """
-    cluster()
-    experiment = dataclasses.replace(
-        experiment_at(repo / "results"), checkpointing=Checkpointing(chunks=3)
-    )
-
-    slurm.dispatch(
-        experiment=experiment,
-        run_py=repo / "run.py",
-        mode="sweep",
-        argv=["--num-workers", "2"],
-        dry_run=True,
-    )
-
-    out = capsys.readouterr().out
-    assert job_names(out) == ["plan", "sweep", "merge"]
-    assert "--one-chunk" not in out
-    assert "EXPERIMENT_CODE" not in out
 
 
 def test_a_sweeps_merge_job_merges_only_the_components_it_planned(

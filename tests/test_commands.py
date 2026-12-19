@@ -756,18 +756,17 @@ def test_a_failing_slot_keeps_its_siblings_results(
     assert "4 run(s), 2 done, 2 pending" in invoke(slotted_run_py, "status")
 
 
-# --- checkpointing --------------------------------------------------------------
+# --- resumable shard functions --------------------------------------------------
 
 
-CHUNKED_RUN_PY = '''\
+RESUMABLE_RUN_PY = '''\
 import dataclasses
 from pathlib import Path
 
 import numpy as np
 
-from experiment.checkpoints import UNFINISHED
 from experiment.commands import run
-from experiment.design import Checkpointing, Component, Experiment
+from experiment.design import Component, Experiment
 from experiment.runner import Resumable
 
 
@@ -777,11 +776,6 @@ class Cfg:
 
 
 def process(configs, seeds, record, resume):
-    done_file = resume.directory / "done"
-    done = int(done_file.read_text()) + 1 if done_file.exists() else 1
-    if done < resume.chunks:
-        done_file.write_text(str(done))
-        return UNFINISHED
     return [{"reward": (np.arange(2), np.arange(2.0) + s)} for s in seeds]
 
 
@@ -792,7 +786,6 @@ EXPERIMENT = Experiment(
         Component(name="a", config=Cfg(), seeds=[0, 1, 2, 3], shard_size=1,
                   parallel_shards=2),
     ],
-    checkpointing=Checkpointing(chunks=2),
 )
 
 if __name__ == "__main__":
@@ -801,17 +794,17 @@ if __name__ == "__main__":
 
 
 @pytest.fixture
-def chunked_run_py(tmp_path) -> Path:
+def resumable_run_py(tmp_path) -> Path:
     script = tmp_path / "run.py"
-    script.write_text(textwrap.dedent(CHUNKED_RUN_PY))
+    script.write_text(textwrap.dedent(RESUMABLE_RUN_PY))
     return script
 
 
-def test_a_local_checkpointed_sweep_runs_each_run_in_one_go(chunked_run_py):
-    """Without a cluster chain, a sweep computes each run as one chunk."""
-    invoke(chunked_run_py, "sweep", "--num-workers", "2")
+def test_a_local_resumable_sweep_runs_each_run_in_one_go(resumable_run_py):
+    """Without a cluster job to resume in, a sweep computes each run in one go."""
+    invoke(resumable_run_py, "sweep", "--num-workers", "2")
 
-    assert "4 run(s), 4 done, 0 pending" in invoke(chunked_run_py, "status")
+    assert "4 run(s), 4 done, 0 pending" in invoke(resumable_run_py, "status")
 
 
 # --- merging only what was run ----------------------------------------------------

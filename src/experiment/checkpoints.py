@@ -17,13 +17,10 @@ class Resume:
     """What a checkpointed shard function is handed besides its runs.
 
     Attributes:
-        directory: The shard's checkpoint folder, which exists. Anything in it
-            besides ``harness.json`` was written by an earlier chunk.
-        chunks: How many chunks each run of the shard is split into.
+        directory: The shard's checkpoint folder, which exists.
     """
 
     directory: Path
-    chunks: int
 
 
 class Unfinished:
@@ -33,6 +30,6 @@ class Unfinished:
         return "UNFINISHED"
 
 
-# What a checkpointed shard function returns after a chunk that left its runs
-# unfinished, once it has written a checkpoint to resume them from.
+# What a checkpointed shard function returns when it stops before its runs are
+# complete, once it has written a checkpoint to resume them from.
 UNFINISHED = Unfinished()
