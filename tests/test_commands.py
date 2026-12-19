@@ -8,12 +8,15 @@ only happens across processes.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 import pickle
+import signal
 import subprocess
 import sys
 import textwrap
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -805,6 +808,98 @@ def test_a_local_resumable_sweep_runs_each_run_in_one_go(resumable_run_py):
     invoke(resumable_run_py, "sweep", "--num-workers", "2")
 
     assert "4 run(s), 4 done, 0 pending" in invoke(resumable_run_py, "status")
+
+
+STOPPABLE_RUN_PY = '''\
+import dataclasses
+import time
+from pathlib import Path
+
+from experiment.checkpoints import UNFINISHED
+from experiment.commands import run
+from experiment.design import Component, Experiment
+from experiment.runner import Resumable
+
+
+@dataclasses.dataclass(frozen=True)
+class Cfg:
+    LR: float = 1e-3
+
+
+def process(configs, seeds, record, resume):
+    started = Path(__file__).parent / "started"
+    started.mkdir(exist_ok=True)
+    (started / str(seeds[0])).touch()
+    while not resume.should_stop():
+        time.sleep(0.01)
+    (resume.directory / "state").write_text("halfway")
+    return UNFINISHED
+
+
+EXPERIMENT = Experiment(
+    name="toy",
+    results_dir=Path(__file__).parent / "results",
+    components=[
+        Component(name="a", config=Cfg(), seeds=[0, 1, 2, 3], shard_size=1,
+                  parallel_shards=2),
+    ],
+)
+
+if __name__ == "__main__":
+    run(EXPERIMENT, Resumable(process))
+'''
+
+
+@pytest.fixture
+def stoppable_run_py(tmp_path) -> Path:
+    script = tmp_path / "run.py"
+    script.write_text(textwrap.dedent(STOPPABLE_RUN_PY))
+    return script
+
+
+def wait_for(condition, timeout=60.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out waiting"
+        time.sleep(0.05)
+
+
+def test_sigusr1_checkpoints_the_runs_of_every_slot(stoppable_run_py, tmp_path):
+    """Slurm signals only the job's own process, which must pass the signal on
+    to its slot processes, so every running run checkpoints and no new run
+    starts before the job ends.
+    """
+    root = tmp_path / "checkpoints"
+    plan = tmp_path / "plan.pickle"
+    invoke(stoppable_run_py, "sweep", "--write-plan", str(plan), "--num-workers", "1")
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(PACKAGE_ROOT),
+        "EXPERIMENT_CHECKPOINTS": str(root),
+    }
+    worker = subprocess.Popen(
+        [
+            sys.executable, str(stoppable_run_py), "sweep", "--plan", str(plan),
+            "--worker-index", "0", "--checkpoint",
+        ],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True,
+    )
+    started = tmp_path / "started"
+    try:
+        wait_for(lambda: started.is_dir() and len(list(started.iterdir())) == 2)
+
+        worker.send_signal(signal.SIGUSR1)
+        _, err = worker.communicate(timeout=60)
+    finally:
+        # Slots that never hear the signal would otherwise spin on forever.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(worker.pid, signal.SIGKILL)
+
+    assert worker.returncode == 0, err
+    assert len(list(started.iterdir())) == 2
+    assert len(list(root.glob("toy/a/*/state"))) == 2
+    assert "4 run(s), 0 done, 4 pending" in invoke(stoppable_run_py, "status")
 
 
 # --- merging only what was run ----------------------------------------------------
