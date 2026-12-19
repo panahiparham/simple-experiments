@@ -467,6 +467,7 @@ _START_MPS = (
 # How long before its time limit Slurm signals a checkpointed job: long enough for
 # every run the job packs to write a checkpoint of several GB.
 _CHECKPOINT_MARGIN_SECONDS = 15 * 60
+_CHECKPOINT_SIGNAL = f"--signal=B:USR1@{_CHECKPOINT_MARGIN_SECONDS}"
 
 
 def _uses_mps(resources: dict[str, Any]) -> bool:
@@ -553,6 +554,11 @@ def _submit(cfg: ClusterConfig, argv: list[str], *, dry_run: bool) -> str:
     if not job_id:
         raise SystemExit(f"sbatch returned no job id for: {command}")
     return job_id
+
+
+def _write_chain(cfg: ClusterConfig, path: str, spec: chain.Chain) -> None:
+    """Store a checkpointed sweep's chain on the cluster for its merge jobs."""
+    _ssh(cfg, f"printf %s {shlex.quote(chain.dumps(spec))} > {shlex.quote(path)}")
 
 
 def _num_workers(argv: list[str]) -> tuple[int, list[str]]:
@@ -662,7 +668,7 @@ def dispatch(  # noqa: PLR0913
     cluster: str | None = None,
     dry_run: bool = False,
     wip: bool = False,
-    checkpoint: bool = False,
+    links: int = 1,
 ) -> None:
     """Run one of this experiment's modes on the cluster instead of here.
 
@@ -680,9 +686,10 @@ def dispatch(  # noqa: PLR0913
         dry_run: Build and report the jobs without submitting them.
         wip: Run the working tree as it stands, uncommitted and untracked files
             included, instead of requiring it to be clean.
-        checkpoint: Have the sweep's workers resume their runs from
-            checkpoints, and checkpoint them when Slurm signals that the job's
-            time is nearly up.
+        links: How many sweep arrays a sweep may run. Above 1, the workers
+            checkpoint their runs when Slurm signals that the job's time is
+            nearly up, and each merge job resubmits the unfinished runs until
+            ``links`` arrays have run.
 
     Raises:
         SystemExit: If the working tree is dirty without ``wip``, ``sweep`` is
@@ -736,9 +743,11 @@ def dispatch(  # noqa: PLR0913
         raise SystemExit("build_env.sh did not report a venv")
 
     start_mps = _START_MPS if _uses_mps(resources) else ""
+    checkpoint = links > 1
     if mode == "sweep":
         workers, rest = _num_workers(argv)
         plan_file = f"{rundir}/plan.pickle"
+        chain_file = f"{rundir}/chain.json"
         # Deciding a plan and merging sqlite parts never touch a GPU, so neither
         # job may inherit the array's. Otherwise each queues for scarce hardware
         # it cannot use, with the array waiting behind the first of them.
@@ -755,9 +764,6 @@ def dispatch(  # noqa: PLR0913
                                "--num-workers", str(workers), *rest],
                               src_dirs=cfg.src_dirs),
         ), dry_run=dry_run)
-        checkpointing = (
-            [f"--signal=B:USR1@{_CHECKPOINT_MARGIN_SECONDS}"] if checkpoint else []
-        )
         env = (
             {"EXPERIMENT_CODE": sha, "EXPERIMENT_CHECKPOINTS": _remote_checkpoints(cfg)}
             if checkpoint
@@ -770,7 +776,7 @@ def dispatch(  # noqa: PLR0913
                 *_sbatch_flags(cfg, resources),
                 "--job-name=sweep",
                 f"--output={rundir}/logs/sweep-%A_%a.out",
-                *checkpointing,
+                *([_CHECKPOINT_SIGNAL] if checkpoint else []),
             ],
             wrap=start_mps + _job_command(
                 rundir, run_py_rel, venv_path, "sweep",
@@ -789,10 +795,22 @@ def dispatch(  # noqa: PLR0913
             ],
             # Only the components this sweep planned, so it never merges
             # another sweep's parts while that sweep is still writing them.
-            wrap=_job_command(rundir, run_py_rel, venv_path, "sweep",
-                              ["--merge-only", *_component_args(rest)],
-                              src_dirs=cfg.src_dirs),
+            wrap=_job_command(
+                rundir, run_py_rel, venv_path, "sweep",
+                [
+                    "--merge-only", *_component_args(rest),
+                    *(["--chain", chain_file] if checkpoint else []),
+                ],
+                src_dirs=cfg.src_dirs,
+            ),
         )
+        if checkpoint:
+            _write_chain(cfg, chain_file, chain.Chain(
+                links=links,
+                plan=["--write-plan", plan_file, "--num-workers", str(workers), *rest],
+                sweep=sweep_job,
+                merge=merge_job,
+            ))
         array = _submit(cfg, chain.sbatch_argv(
             sweep_job,
             f"--dependency=afterok:{plan or '<plan-id>'}",
@@ -802,7 +820,9 @@ def dispatch(  # noqa: PLR0913
         ), dry_run=dry_run)
         merge = _submit(cfg, chain.sbatch_argv(
             merge_job,
-            f"--dependency=afterok:{array or '<array-id>'}",
+            # A chain merges whatever its array finished, however the array ended.
+            f"--dependency={'afterany' if checkpoint else 'afterok'}:"
+            f"{array or '<array-id>'}",
             "--kill-on-invalid-dep=yes",
         ), dry_run=dry_run)
         jobs = {"plan": plan, "array": array, "merge": merge}
@@ -827,7 +847,8 @@ def dispatch(  # noqa: PLR0913
     _write_state(label, {
         "runid": runid, "sha": sha, "label": label, "cluster": cfg.name,
         "rundir": rundir,
-        "venv": venv, "venv_path": venv_path, "jobs": jobs, "submitted": _utc(),
+        "venv": venv, "venv_path": venv_path, "jobs": jobs, "links": links,
+        "submitted": _utc(),
     })
     listed = ", ".join(f"{k} {v}" for k, v in jobs.items())
     print(f"[{label}] submitted {listed}\n"

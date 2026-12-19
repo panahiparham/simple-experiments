@@ -1184,7 +1184,7 @@ def dispatch_checkpointed(repo: Path) -> None:
         mode="sweep",
         argv=["--num-workers", "2"],
         dry_run=True,
-        checkpoint=True,
+        links=2,
     )
 
 

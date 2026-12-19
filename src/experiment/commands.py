@@ -788,7 +788,7 @@ def _dispatch(
         cluster=cluster.name,
         dry_run=cluster.dry_run,
         wip=cluster.wip,
-        checkpoint=checkpoint,
+        links=cluster.chain,
     )
     if args.fresh and not cluster.dry_run:
         _start_fresh(experiment, _fresh_targets(experiment, mode, args), yes=True)
