@@ -60,8 +60,13 @@ def links_used(path: Path) -> int:
     return 1 + len(submitted(path)) // 2
 
 
+def sbatch_argv(job: Job, *extra: str) -> list[str]:
+    """The sbatch command line submitting ``job`` with ``extra`` flags."""
+    return ["sbatch", "--parsable", *job.flags, *extra, "--wrap", job.wrap]
+
+
 def _submit(job: Job, *extra: str) -> str:
-    argv = ["sbatch", "--parsable", *job.flags, *extra, "--wrap", job.wrap]
+    argv = sbatch_argv(job, *extra)
     proc = subprocess.run(argv, capture_output=True, text=True, check=True)
     return proc.stdout.strip()
 

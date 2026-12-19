@@ -55,6 +55,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from experiment import chain
 from experiment.design import Experiment, SlurmResources
 from experiment.results import _CLUSTER_MIRROR, _LOCAL_MIRROR
 
@@ -764,15 +765,13 @@ def dispatch(  # noqa: PLR0913
         )
         # The filters and overrides in `rest` are baked into the plan already, so
         # a task needs nothing beyond its own index.
-        array = _submit(cfg, _sbatch_argv(
-            cfg, resources,
-            f"--dependency=afterok:{plan or '<plan-id>'}",
-            # Slurm otherwise leaves a job whose dependency failed pending forever.
-            "--kill-on-invalid-dep=yes",
-            f"--array=0-{workers - 1}",
-            "--job-name=sweep",
-            f"--output={rundir}/logs/sweep-%A_%a.out",
-            *checkpointing,
+        sweep_job = chain.Job(
+            flags=[
+                *_sbatch_flags(cfg, resources),
+                "--job-name=sweep",
+                f"--output={rundir}/logs/sweep-%A_%a.out",
+                *checkpointing,
+            ],
             wrap=start_mps + _job_command(
                 rundir, run_py_rel, venv_path, "sweep",
                 [
@@ -781,18 +780,30 @@ def dispatch(  # noqa: PLR0913
                 ],
                 src_dirs=cfg.src_dirs, env=env, replace_shell=checkpoint,
             ),
-        ), dry_run=dry_run)
-        merge = _submit(cfg, _sbatch_argv(
-            cfg, cheap,
-            f"--dependency=afterok:{array or '<array-id>'}",
-            "--kill-on-invalid-dep=yes",
-            "--job-name=merge",
-            f"--output={rundir}/logs/merge-%j.out",
+        )
+        merge_job = chain.Job(
+            flags=[
+                *_sbatch_flags(cfg, cheap),
+                "--job-name=merge",
+                f"--output={rundir}/logs/merge-%j.out",
+            ],
             # Only the components this sweep planned, so it never merges
             # another sweep's parts while that sweep is still writing them.
             wrap=_job_command(rundir, run_py_rel, venv_path, "sweep",
                               ["--merge-only", *_component_args(rest)],
                               src_dirs=cfg.src_dirs),
+        )
+        array = _submit(cfg, chain.sbatch_argv(
+            sweep_job,
+            f"--dependency=afterok:{plan or '<plan-id>'}",
+            # Slurm otherwise leaves a job whose dependency failed pending forever.
+            "--kill-on-invalid-dep=yes",
+            f"--array=0-{workers - 1}",
+        ), dry_run=dry_run)
+        merge = _submit(cfg, chain.sbatch_argv(
+            merge_job,
+            f"--dependency=afterok:{array or '<array-id>'}",
+            "--kill-on-invalid-dep=yes",
         ), dry_run=dry_run)
         jobs = {"plan": plan, "array": array, "merge": merge}
     else:
