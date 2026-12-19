@@ -15,6 +15,7 @@ import dataclasses
 import json
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 from experiment.design import Experiment
@@ -30,10 +31,13 @@ class Resume:
     """What a checkpointed shard function is handed besides its runs.
 
     Attributes:
-        directory: The shard's checkpoint folder, which exists.
+        directory: The run's checkpoint folder, which exists.
+        should_stop: Whether the job is about to end, so the function should
+            write a checkpoint and return ``UNFINISHED`` at its next chance.
     """
 
     directory: Path
+    should_stop: Callable[[], bool]
 
 
 class Unfinished:
