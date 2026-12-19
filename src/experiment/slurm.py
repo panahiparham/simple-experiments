@@ -655,6 +655,16 @@ def _idle_components(
     return components
 
 
+def _job_ids(cfg: ClusterConfig, state: dict) -> str:
+    """The dispatched jobs, and those a checkpointed chain's merges added."""
+    jobs = [v for v in state.get("jobs", {}).values() if v]
+    if state.get("links", 1) > 1:
+        log = shlex.quote(f"{state['rundir']}/{chain.JOBS_LOG}")
+        added = _ssh(cfg, f"cat {log} 2>/dev/null || true", check=False)
+        jobs += chain.logged_ids(added)
+    return ",".join(jobs)
+
+
 # --- public API --------------------------------------------------------------------
 
 
@@ -1024,7 +1034,7 @@ def is_queued(*, label: str, config_path: str | Path | None = None) -> bool:
     """
     state = _require_state(label)
     cfg = load_config(config_path, state["cluster"])
-    ids = ",".join(v for v in state.get("jobs", {}).values() if v)
+    ids = _job_ids(cfg, state)
     if not ids:
         raise SystemExit(f"[{label}] no job ids recorded")
     queued = _ssh(cfg, f"squeue -j {shlex.quote(ids)} -h 2>/dev/null || true",
@@ -1061,7 +1071,7 @@ def status(*, label: str, config_path: str | Path | None = None) -> None:
     """
     state = _require_state(label)
     cfg = load_config(config_path, state["cluster"])
-    ids = ",".join(v for v in state.get("jobs", {}).values() if v)
+    ids = _job_ids(cfg, state)
     if not ids:
         raise SystemExit(f"[{label}] no job ids recorded")
 

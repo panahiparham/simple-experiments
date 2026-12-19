@@ -48,11 +48,15 @@ def read(path: Path) -> Chain:
     )
 
 
+def logged_ids(log: str) -> list[str]:
+    """The job ids in the text of a chain's ``jobs.txt``."""
+    return [line.split()[1] for line in log.splitlines()]
+
+
 def submitted(path: Path) -> list[str]:
     """The ids of the jobs merge jobs submitted, in submission order."""
     log = path.with_name(JOBS_LOG)
-    lines = log.read_text().splitlines() if log.exists() else []
-    return [line.split()[1] for line in lines]
+    return logged_ids(log.read_text()) if log.exists() else []
 
 
 def links_used(path: Path) -> int:
