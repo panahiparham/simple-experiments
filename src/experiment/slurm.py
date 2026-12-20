@@ -477,13 +477,22 @@ def _claim(rundir: str, log: str) -> str:
     """The shell a job runs first, so that of its copies under other accounts
     only the first to start works on its task. A later copy exits cleanly, and
     removes its log so the task keeps one. mkdir is atomic on a shared
-    filesystem, so two copies starting together cannot both win.
+    filesystem, so two copies starting together cannot both win. The winner
+    cancels the copies still queued, freeing their place in the queue.
     """
     claims = f"{shlex.quote(rundir)}/claims/\"$SLURM_JOB_NAME\""
+    # squeue shows an array task as <array>_<task> and a plain job as its id.
+    task = "${SLURM_ARRAY_TASK_ID:+_$SLURM_ARRAY_TASK_ID}"
+    me = f'"${{SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}}{task}"'
+    siblings = (
+        'squeue -r -h -u "$USER" --name="$SLURM_JOB_NAME" -o %i'
+        f' | grep -x "[0-9]*{task}" | grep -vx {me}'
+    )
     return (
         f"mkdir -p {claims} && "
         f'{{ mkdir {claims}/"${{SLURM_ARRAY_TASK_ID:-0}}" 2>/dev/null || '
         f"{{ rm -f {shlex.quote(rundir)}/logs/{log}; exit 0; }}; }} && "
+        f"{{ {siblings} | xargs -r scancel; true; }} && "
     )
 
 

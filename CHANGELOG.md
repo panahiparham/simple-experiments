@@ -15,7 +15,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
   not list.
 - `status --slurm` names every account a dispatch may run its jobs under.
 - A sweep task or single job exits without working when another copy of it
-  has started, which it records under `claims/` in the run dir.
+  has started, which it records under `claims/` in the run dir. The copy that
+  starts first cancels the others.
 
 ### Changed
 
