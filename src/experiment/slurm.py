@@ -777,11 +777,7 @@ def dispatch(  # noqa: PLR0913
                               src_dirs=cfg.src_dirs,
                               env={"EXPERIMENT_CHECKPOINTS": checkpoint_root}),
         ), dry_run=dry_run)
-        env = (
-            {"EXPERIMENT_CODE": sha, "EXPERIMENT_CHECKPOINTS": checkpoint_root}
-            if checkpoint
-            else None
-        )
+        env = {"EXPERIMENT_CHECKPOINTS": checkpoint_root} if checkpoint else None
         # The filters and overrides in `rest` are baked into the plan already, so
         # a task needs nothing beyond its own index.
         sweep_job = chain.Job(
