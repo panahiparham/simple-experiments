@@ -1619,3 +1619,43 @@ def test_another_experiments_running_jobs_do_not_block_a_dispatch(
     dispatch_components(repo, "--component", "a")
 
     assert job_names(capsys.readouterr().out) == ["plan", "sweep", "merge"]
+
+
+# --- copies of a task under several accounts -----------------------------------------
+
+
+SWEEP_LOG = 'sweep-"${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}".out'
+
+
+def start_copy(rundir: Path, array: str, task: str) -> str:
+    (rundir / "logs").mkdir(parents=True, exist_ok=True)
+    (rundir / "logs" / f"sweep-{array}_{task}.out").write_text("")
+    env = {
+        **os.environ, "SLURM_JOB_NAME": "sweep-toy_x",
+        "SLURM_ARRAY_JOB_ID": array, "SLURM_ARRAY_TASK_ID": task,
+    }
+    script = slurm._claim(str(rundir), SWEEP_LOG) + "echo ran"
+    return subprocess.run(
+        ["sh", "-c", script], env=env, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def test_the_first_copy_of_a_task_runs_it(tmp_path):
+    assert start_copy(tmp_path, "100", "3") == "ran\n"
+
+
+def test_a_later_copy_of_a_task_exits_without_its_log(tmp_path):
+    start_copy(tmp_path, "100", "3")
+
+    ran = start_copy(tmp_path, "101", "3")
+
+    assert ran == ""
+    assert sorted(p.name for p in (tmp_path / "logs").iterdir()) == [
+        "sweep-100_3.out"
+    ]
+
+
+def test_a_copy_of_another_task_still_runs(tmp_path):
+    start_copy(tmp_path, "100", "3")
+
+    assert start_copy(tmp_path, "101", "4") == "ran\n"
