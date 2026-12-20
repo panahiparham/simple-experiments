@@ -210,10 +210,11 @@ arrays have run. Each run continues from its checkpoint. `run.py queue` lists
 these later jobs too, and `run.py sweep --slurm` refuses to dispatch the same
 components again while any of them is queued or running.
 
-A run still unfinished after N arrays keeps its checkpoint. A later `--chk`
-sweep from the same commit continues it. A checkpoint written by another commit
-is discarded and its run starts over. A run's checkpoint is deleted once its
-result is stored.
+A run still unfinished after N arrays keeps its checkpoint, and a later `--chk`
+sweep continues it, from any commit and with or without `--wip`. Like a stored
+result, a checkpoint belongs to its run, not to the code that wrote it: after a
+code change that matters, dispatch with `--fresh` to start the runs over. A
+run's checkpoint is deleted once its result is stored.
 
 ### Sync with the cluster
 

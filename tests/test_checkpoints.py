@@ -27,7 +27,6 @@ def experiment(tmp_path):
 def root(tmp_path, monkeypatch):
     root = tmp_path / "checkpoints"
     monkeypatch.setenv("EXPERIMENT_CHECKPOINTS", str(root))
-    monkeypatch.setenv("EXPERIMENT_CODE", "abc123")
     return root
 
 
@@ -44,26 +43,16 @@ class TestPrepare:
         assert directory.is_dir()
         assert checkpoints.prepare(experiment, "a", SECOND) != directory
 
-    def test_a_checkpoint_from_the_same_code_is_kept(self, experiment, root):
-        """A later job of the same dispatch resumes what the last one wrote."""
+    def test_a_later_job_finds_the_checkpoint_kept(self, experiment, root):
+        """A checkpoint belongs to its run, like a stored result, so any later
+        job resumes it, from any commit; --fresh starts it over.
+        """
         directory = checkpoints.prepare(experiment, "a", FIRST)
         (directory / "state").write_text("halfway")
 
         again = checkpoints.prepare(experiment, "a", FIRST)
 
         assert (again / "state").read_text() == "halfway"
-
-    def test_a_checkpoint_from_other_code_is_discarded(
-        self, experiment, root, monkeypatch
-    ):
-        """Another commit's state may not fit this code, so the run restarts."""
-        directory = checkpoints.prepare(experiment, "a", FIRST)
-        (directory / "state").write_text("halfway")
-        monkeypatch.setenv("EXPERIMENT_CODE", "def456")
-
-        again = checkpoints.prepare(experiment, "a", FIRST)
-
-        assert not (again / "state").exists()
 
     def test_a_job_without_a_checkpoint_root_is_refused(
         self, experiment, monkeypatch

@@ -1205,19 +1205,14 @@ def test_a_checkpointed_array_is_signalled_before_its_time_limit(
     assert not any("--signal" in job or "--checkpoint" in job for job in (plan, merge))
 
 
-def test_a_checkpointed_array_keeps_checkpoints_of_the_dispatched_code(
+def test_a_checkpointed_array_keeps_checkpoints_under_the_clusters_root(
     cluster, repo, capsys
 ):
-    """Checkpoints are stamped with the commit the job runs, under the
-    cluster's checkpoint root.
-    """
     root = cluster()
 
     dispatch_checkpointed(repo)
 
-    sha = git(repo, "rev-parse", "HEAD").stdout.strip()
     array = submitted(capsys.readouterr().out)[1]
-    assert f"EXPERIMENT_CODE={sha}" in array
     assert f"EXPERIMENT_CHECKPOINTS={root}/checkpoints" in array
 
 
@@ -1258,7 +1253,6 @@ def test_a_sweep_without_chk_does_not_checkpoint(cluster, repo, capsys):
     out = capsys.readouterr().out
     assert "--signal" not in out
     assert "--checkpoint" not in out
-    assert "EXPERIMENT_CODE" not in out
 
 
 def test_a_checkpointed_merge_runs_however_its_array_ends(cluster, repo, capsys):
