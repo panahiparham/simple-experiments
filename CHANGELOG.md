@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `account`, in `cluster.toml` and in an experiment's
+  `SlurmResources`, is a list of account names, such as `["def-a"]`. A bare
+  string, an empty list or a repeated name is an error.
+
 ## [0.5.2] - 2026-12-20
 
 ### Changed

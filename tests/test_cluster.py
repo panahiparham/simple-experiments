@@ -37,7 +37,7 @@ def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
 def repo(tmp_path, monkeypatch) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    write_config(root, '[clusters.cedar]\nhost = "cedar"\naccount = "def-a"\n')
+    write_config(root, '[clusters.cedar]\nhost = "cedar"\naccount = ["def-a"]\n')
     (root / "uv.lock").write_text("version = 1\n")
     git(root, "init", "-q")
     git(root, "config", "user.email", "test@example.com")
@@ -61,7 +61,7 @@ def cluster(repo, monkeypatch):
         root = repo.parent / "cluster"
         write_config(
             repo,
-            f'[clusters.cedar]\nhost = "cedar"\nroot = "{root}"\naccount = "def-a"\n'
+            f'[clusters.cedar]\nhost = "cedar"\nroot = "{root}"\naccount = ["def-a"]\n'
             '\n[project]\nname = "toy"\nsrc_dirs = ["src"]\n'
             f'\n[slurm]\ntime = "0:10:00"\ncpus_per_task = 2\ngpus = {gpus}\n'
             f"mps = {str(mps).lower()}\n"
@@ -316,15 +316,15 @@ def test_a_job_with_no_account_anywhere_is_refused(tmp_path):
     cfg = slurm.load_config(write_config(tmp_path, '[clusters.a]\nroot = "/scratch"\n'))
 
     with pytest.raises(SystemExit, match="no Slurm account set in"):
-        slurm._account(cfg, {})
+        slurm._accounts(cfg, {})
 
 
 def test_a_resource_account_overrides_the_cluster_account(tmp_path):
     cfg = slurm.load_config(
-        write_config(tmp_path, '[clusters.cedar]\naccount = "def-default"\n')
+        write_config(tmp_path, '[clusters.cedar]\naccount = ["def-default"]\n')
     )
 
-    assert slurm._account(cfg, {"account": "def-other"}) == "def-other"
+    assert slurm._accounts(cfg, {"account": ["def-other"]}) == ["def-other"]
 
 
 def test_the_wrapped_command_comes_after_every_flag():
@@ -1230,7 +1230,9 @@ def test_a_cluster_can_keep_checkpoints_elsewhere(cluster, repo, capsys):
     config = repo / slurm.DEFAULT_CONFIG_PATH
     config.write_text(
         config.read_text().replace(
-            'account = "def-a"\n', 'account = "def-a"\ncheckpoints = "/scratch/c"\n', 1
+            'account = ["def-a"]\n',
+            'account = ["def-a"]\ncheckpoints = "/scratch/c"\n',
+            1,
         )
     )
     git(repo, "commit", "-qam", "scratch checkpoints")

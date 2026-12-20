@@ -31,7 +31,7 @@ class SlurmResources(TypedDict, total=False):
     mem_per_cpu: str
     gpus: int
     mps: bool
-    account: str
+    account: list[str]
 
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")

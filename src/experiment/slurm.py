@@ -95,7 +95,7 @@ class ClusterConfig:
     host: str
     user: str
     root: str
-    account: str
+    account: list[str]
     checkpoints: str
     project: str
     src_dirs: list[str]
@@ -190,7 +190,10 @@ def load_config(
         host=table.get("host", ""),
         user=table.get("user", ""),
         root=root,
-        account=table.get("account", ""),
+        account=(
+            _checked_accounts(table["account"], f"[clusters.{name}] of {path}")
+            if "account" in table else []
+        ),
         checkpoints=table.get("checkpoints", ""),
         project=data.get("project", {}).get("name") or Path(root).name,
         src_dirs=data.get("project", {}).get("src_dirs", ["src"]),
@@ -524,15 +527,29 @@ def resource_flags(resources: dict) -> list[str]:
     return flags
 
 
-def _account(cfg: ClusterConfig, resources: dict[str, Any]) -> str:
-    """The account a job is submitted under: its own, else the cluster's."""
-    account = resources.get("account", cfg.account)
-    if not account:
+def _checked_accounts(accounts: object, source: str) -> list[str]:
+    """``accounts``, refused unless it is a list of distinct account names."""
+    names = accounts if isinstance(accounts, list) else []
+    if not names or len(set(names)) != len(names) or not all(
+        isinstance(name, str) and name for name in names
+    ):
+        raise SystemExit(
+            f"account in {source} must be a list of distinct account names, "
+            f'like ["def-a"]; got {accounts!r}'
+        )
+    return [str(name) for name in names]
+
+
+def _accounts(cfg: ClusterConfig, resources: dict[str, Any]) -> list[str]:
+    """The accounts a job may run under: its own, else the cluster's."""
+    if "account" in resources:
+        return _checked_accounts(resources["account"], "the experiment's slurm")
+    if not cfg.account:
         raise SystemExit(
             f"no Slurm account set in {cfg.path} - setup_cluster.py reports the "
             "candidates it finds on the cluster"
         )
-    return account
+    return cfg.account
 
 
 def _sbatch_flags(account: str, resources: dict[str, Any]) -> list[str]:
@@ -844,7 +861,7 @@ def dispatch(  # noqa: PLR0913
     resources = {
         **resources_for(cfg, experiment), "comment": _tag(label, components)
     }
-    account = _account(cfg, resources)
+    account = _accounts(cfg, resources)[0]
     venv = venv_name(resources)
     sha = _snapshot_worktree() if wip else _require_clean_tree()
     runid = f"{label}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{sha[:7]}"
@@ -1101,7 +1118,7 @@ def report_resources(
     cfg = load_config(config_path, cluster)
     resources = resources_for(cfg, experiment)
     mps = ", mps" if _uses_mps(resources) else ""
-    flags = " ".join(_sbatch_flags(_account(cfg, resources), resources))
+    flags = " ".join(_sbatch_flags(_accounts(cfg, resources)[0], resources))
     print(f"[{experiment.name}] {venv_name(resources)} venv{mps}: {flags}")
 
 
