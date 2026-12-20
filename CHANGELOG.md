@@ -15,7 +15,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
   outlast the job. Slurm signals the job 15 minutes before its time limit and
   `Resume.should_stop()` then returns `True`. The merge job stores the finished
   runs and resubmits the unfinished ones, which continue from their
-  checkpoints, until N array jobs have run. `run.py status` lists the
+  checkpoints, until N array jobs have run. `run.py queue` lists the
   resubmitted jobs. It needs shards of one run. The shard function is given
   `resume=` only in a `--chk` job, so the same function serves both.
 - Checkpoints are kept per run, under

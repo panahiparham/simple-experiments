@@ -204,7 +204,7 @@ job is ending; those runs stay pending.
 
 The merge job runs however the array ended. It stores the finished runs, then
 submits a new array for the unfinished ones and a merge job after it, until N
-arrays have run. Each run continues from its checkpoint. `run.py status` lists
+arrays have run. Each run continues from its checkpoint. `run.py queue` lists
 these later jobs too, and `run.py sweep --slurm` refuses to dispatch the same
 components again while any of them is queued or running.
 
