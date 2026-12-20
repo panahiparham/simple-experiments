@@ -764,7 +764,6 @@ def _submit_sweep(  # noqa: PLR0913
     sweep_job = chain.Job(
         flags=[
             *_sbatch_flags(account, resources),
-            f"--job-name=sweep-{runid}",
             f"--output={rundir}/logs/sweep-%A_%a.out",
             *([_CHECKPOINT_SIGNAL] if checkpoint else []),
         ],
@@ -797,12 +796,14 @@ def _submit_sweep(  # noqa: PLR0913
     if checkpoint:
         _write_chain(cfg, chain_file, chain.Chain(
             links=links,
+            name=f"sweep-{runid}",
             plan=["--write-plan", plan_file, "--num-workers", str(workers), *rest],
             sweep=sweep_job,
             merge=merge_job,
         ))
     array = _submit(cfg, chain.sbatch_argv(
         sweep_job,
+        f"--job-name=sweep-{runid}",
         f"--dependency=afterok:{plan or '<plan-id>'}",
         # Slurm otherwise leaves a job whose dependency failed pending forever.
         "--kill-on-invalid-dep=yes",

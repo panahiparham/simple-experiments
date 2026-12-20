@@ -1380,6 +1380,7 @@ def test_a_chain_resubmits_the_jobs_it_dispatched(cluster, repo, sbatch_calls):
     _, array, merge = sbatch_calls()
     assert ["sbatch", *array] == chain.sbatch_argv(
         spec.sweep,
+        f"--job-name={spec.name}",
         "--dependency=afterok:100", "--kill-on-invalid-dep=yes", "--array=0-1",
     )
     assert ["sbatch", *merge] == chain.sbatch_argv(

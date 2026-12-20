@@ -444,8 +444,9 @@ def write_chain(tmp_path: Path, links: int) -> Path:
     plan = ["--write-plan", str(path.with_name("plan.pickle")), "--num-workers", "3"]
     path.write_text(chain.dumps(chain.Chain(
         links=links,
+        name="sweep-toy_x",
         plan=plan,
-        sweep=chain.Job(flags=["--job-name=sweep"], wrap="sweep-command"),
+        sweep=chain.Job(flags=[], wrap="sweep-command"),
         merge=chain.Job(flags=["--job-name=merge"], wrap="merge-command"),
     )))
     return path
@@ -472,6 +473,20 @@ def test_a_merge_job_resubmits_the_workers_with_runs_left(
     workers = [str(index) for index, share in enumerate(shares) if share]
     assert flag(sweep, "--array") == ",".join(workers)
     assert sweep[-2:] == ["--wrap", "sweep-command"]
+
+
+def test_each_resubmitted_array_is_named_after_its_link(
+    experiment, tmp_path, sbatch_calls
+):
+    """A link's tasks claim their runs under that name, apart from other links'."""
+    path = write_chain(tmp_path, links=3)
+
+    merge_link(experiment, path)
+    merge_link(experiment, path)
+
+    second, _, third, _ = sbatch_calls()
+    assert flag(second, "--job-name") == "sweep-toy_x-2"
+    assert flag(third, "--job-name") == "sweep-toy_x-3"
 
 
 def test_a_resubmitted_merge_waits_for_its_array_however_it_ends(

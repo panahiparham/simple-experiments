@@ -25,9 +25,13 @@ class Job:
 
 @dataclasses.dataclass(frozen=True)
 class Chain:
-    """The sweep jobs a merge job resubmits, at most ``links`` sweeps in all."""
+    """The sweep jobs a merge job resubmits, at most ``links`` sweeps in all.
+    Each link's sweep is named ``name`` and its link number, so the copies of
+    one link's tasks never take another link's for their own.
+    """
 
     links: int
+    name: str
     plan: list[str]
     sweep: Job
     merge: Job
@@ -42,6 +46,7 @@ def read(path: Path) -> Chain:
     data = json.loads(path.read_text())
     return Chain(
         links=data["links"],
+        name=data["name"],
         plan=data["plan"],
         sweep=Job(**data["sweep"]),
         merge=Job(**data["merge"]),
@@ -78,7 +83,11 @@ def _submit(job: Job, *extra: str) -> str:
 def submit_link(path: Path, workers: list[int]) -> None:
     """Submit the next sweep array, for ``workers`` only, and its merge."""
     chain = read(path)
-    array = _submit(chain.sweep, f"--array={','.join(map(str, workers))}")
+    array = _submit(
+        chain.sweep,
+        f"--job-name={chain.name}-{links_used(path) + 1}",
+        f"--array={','.join(map(str, workers))}",
+    )
     merge = _submit(chain.merge, f"--dependency=afterany:{array}")
     with path.with_name(JOBS_LOG).open("a") as log:
         log.write(f"sweep {array}\nmerge {merge}\n")
