@@ -316,7 +316,7 @@ def test_a_job_with_no_account_anywhere_is_refused(tmp_path):
     cfg = slurm.load_config(write_config(tmp_path, '[clusters.a]\nroot = "/scratch"\n'))
 
     with pytest.raises(SystemExit, match="no Slurm account set in"):
-        slurm._sbatch_argv(cfg, {}, wrap="true")
+        slurm._account(cfg, {})
 
 
 def test_a_resource_account_overrides_the_cluster_account(tmp_path):
@@ -324,17 +324,13 @@ def test_a_resource_account_overrides_the_cluster_account(tmp_path):
         write_config(tmp_path, '[clusters.cedar]\naccount = "def-default"\n')
     )
 
-    argv = slurm._sbatch_argv(cfg, {"account": "def-other"}, wrap="true")
-
-    assert "--account=def-other" in argv
+    assert slurm._account(cfg, {"account": "def-other"}) == "def-other"
 
 
-def test_the_wrapped_command_comes_after_every_flag(tmp_path):
-    cfg = slurm.load_config(
-        write_config(tmp_path, '[clusters.cedar]\naccount = "def-default"\n')
+def test_the_wrapped_command_comes_after_every_flag():
+    argv = slurm._sbatch_argv(
+        "def-default", {"time": "1:00:00"}, "--job-name=x", wrap="true"
     )
-
-    argv = slurm._sbatch_argv(cfg, {"time": "1:00:00"}, "--job-name=x", wrap="true")
 
     assert argv == [
         "sbatch",

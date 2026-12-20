@@ -524,23 +524,28 @@ def resource_flags(resources: dict) -> list[str]:
     return flags
 
 
-def _sbatch_flags(cfg: ClusterConfig, resources: dict[str, Any]) -> list[str]:
-    """The account and resource flags a job is submitted with, and its tag."""
+def _account(cfg: ClusterConfig, resources: dict[str, Any]) -> str:
+    """The account a job is submitted under: its own, else the cluster's."""
     account = resources.get("account", cfg.account)
     if not account:
         raise SystemExit(
             f"no Slurm account set in {cfg.path} - setup_cluster.py reports the "
             "candidates it finds on the cluster"
         )
+    return account
+
+
+def _sbatch_flags(account: str, resources: dict[str, Any]) -> list[str]:
+    """The account and resource flags a job is submitted with, and its tag."""
     tag = [f"--comment={resources['comment']}"] if "comment" in resources else []
     return [f"--account={account}", *resource_flags(resources), *tag]
 
 
 def _sbatch_argv(
-    cfg: ClusterConfig, resources: dict, *extra: str, wrap: str
+    account: str, resources: dict, *extra: str, wrap: str
 ) -> list[str]:
     """One sbatch command line. ``--parsable`` prints the job id and nothing else."""
-    argv = ["sbatch", "--parsable", *_sbatch_flags(cfg, resources)]
+    argv = ["sbatch", "--parsable", *_sbatch_flags(account, resources)]
     return [*argv, *extra, "--wrap", wrap]
 
 
@@ -670,6 +675,7 @@ def _job_ids(cfg: ClusterConfig, state: dict) -> str:
 
 def _submit_sweep(  # noqa: PLR0913
     cfg: ClusterConfig,
+    account: str,
     resources: dict[str, Any],
     *,
     rundir: str,
@@ -694,7 +700,7 @@ def _submit_sweep(  # noqa: PLR0913
     # deciding it for themselves would each see whatever happened to be
     # stored when they started, and could disagree about who runs what.
     plan = _submit(cfg, _sbatch_argv(
-        cfg, cheap,
+        account, cheap,
         "--job-name=plan",
         f"--output={rundir}/logs/plan-%j.out",
         # A --fresh plan job also clears the components' checkpoints.
@@ -709,7 +715,7 @@ def _submit_sweep(  # noqa: PLR0913
     # a task needs nothing beyond its own index.
     sweep_job = chain.Job(
         flags=[
-            *_sbatch_flags(cfg, resources),
+            *_sbatch_flags(account, resources),
             "--job-name=sweep",
             f"--output={rundir}/logs/sweep-%A_%a.out",
             *([_CHECKPOINT_SIGNAL] if checkpoint else []),
@@ -725,7 +731,7 @@ def _submit_sweep(  # noqa: PLR0913
     )
     merge_job = chain.Job(
         flags=[
-            *_sbatch_flags(cfg, cheap),
+            *_sbatch_flags(account, cheap),
             "--job-name=merge",
             f"--output={rundir}/logs/merge-%j.out",
         ],
@@ -766,6 +772,7 @@ def _submit_sweep(  # noqa: PLR0913
 
 def _submit_single(  # noqa: PLR0913
     cfg: ClusterConfig,
+    account: str,
     resources: dict[str, Any],
     *,
     rundir: str,
@@ -777,7 +784,7 @@ def _submit_single(  # noqa: PLR0913
     """Submit a single job; returns its id."""
     start_mps = _START_MPS if _uses_mps(resources) else ""
     return {"single": _submit(cfg, _sbatch_argv(
-        cfg, resources,
+        account, resources,
         "--job-name=single",
         f"--output={rundir}/logs/single-%j.out",
         wrap=start_mps + _job_command(
@@ -837,6 +844,7 @@ def dispatch(  # noqa: PLR0913
     resources = {
         **resources_for(cfg, experiment), "comment": _tag(label, components)
     }
+    account = _account(cfg, resources)
     venv = venv_name(resources)
     sha = _snapshot_worktree() if wip else _require_clean_tree()
     runid = f"{label}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{sha[:7]}"
@@ -873,12 +881,12 @@ def dispatch(  # noqa: PLR0913
 
     if mode == "sweep":
         jobs = _submit_sweep(
-            cfg, resources, rundir=rundir, run_py_rel=run_py_rel,
+            cfg, account, resources, rundir=rundir, run_py_rel=run_py_rel,
             venv_path=venv_path, argv=argv, links=links, dry_run=dry_run,
         )
     else:
         jobs = _submit_single(
-            cfg, resources, rundir=rundir, run_py_rel=run_py_rel,
+            cfg, account, resources, rundir=rundir, run_py_rel=run_py_rel,
             venv_path=venv_path, argv=argv, dry_run=dry_run,
         )
 
@@ -1093,7 +1101,7 @@ def report_resources(
     cfg = load_config(config_path, cluster)
     resources = resources_for(cfg, experiment)
     mps = ", mps" if _uses_mps(resources) else ""
-    flags = " ".join(_sbatch_flags(cfg, resources))
+    flags = " ".join(_sbatch_flags(_account(cfg, resources), resources))
     print(f"[{experiment.name}] {venv_name(resources)} venv{mps}: {flags}")
 
 
