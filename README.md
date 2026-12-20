@@ -277,7 +277,7 @@ post_sync = "scripts/setup_venv.sh"  # optional, run after a venv is synced
 [clusters.my-cluster]
 host = "my-cluster"                  # an ssh alias that works non-interactively
 root = "$HOME/scratch/my-project"
-account = "my-slurm-account"
+account = ["my-slurm-account"]       # every account jobs may run under
 checkpoints = "$SCRATCH/my-project"  # optional, defaults to <root>/checkpoints
 
 [venvs]
@@ -305,7 +305,12 @@ EXPERIMENT = Experiment(
 
 Both take the same keys: `time`, `cpus_per_task`, `mem`, `mem_per_cpu`,
 `gpus`, `mps` and `account`. An unknown key in either, or an unknown table
-in `cluster.toml`, is an error.
+in `cluster.toml`, is an error. An experiment's `account` list replaces the
+cluster's.
+
+With more than one account, a dispatch runs its jobs under the one with the
+most fair share, as `sshare` reports it. When `sshare` gives no answer, the
+first account is used; an account `sshare` does not list is an error.
 
 ```python
 # setup_cluster.py
@@ -357,8 +362,8 @@ taking turns. Each job gets its own server, which stops when the job ends.
 jobs. They can be large, so it may name scratch space; like `root`, it may use
 variables the cluster's shell expands.
 
-`run.py status --slurm` also prints the venv, MPS use and sbatch flags an
-experiment's jobs would get. It reads only `cluster.toml`, so it needs neither
+`run.py status --slurm` also prints the venv, MPS use, accounts and sbatch
+flags an experiment's jobs would get. It reads only `cluster.toml`, so it needs neither
 a clean tree nor the cluster.
 
 `EXPERIMENT_LOCAL_MODE=1` runs every "remote" command in a local shell,
@@ -376,13 +381,13 @@ default = "vulcan"
 [clusters.vulcan]
 host = "vulcan"
 root = "$HOME/scratch/my-project"
-account = "my-slurm-account"
+account = ["my-slurm-account"]
 
 [clusters.fir]
 host = "fir"
 user = "alice"                       # optional, connects as alice@fir
 root = "$HOME/scratch/my-project"
-account = "other-slurm-account"
+account = ["other-slurm-account"]
 
 [clusters.fir.slurm]                 # optional, on top of [slurm]
 time = "03:00:00"
@@ -399,8 +404,8 @@ run.py sweep --num-workers 6 --slurm --cluster fir
 run.py sync --cluster fir
 ```
 
-An experiment's `slurm` resources apply on every cluster, so an `account`
-set there must exist on the cluster it is dispatched to.
+An experiment's `slurm` resources apply on every cluster, so each `account`
+listed there must exist on the cluster it is dispatched to.
 
 ## Scheduling a weekly benchmark
 
