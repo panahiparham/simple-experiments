@@ -36,7 +36,6 @@ from experiment.results import (
     load_runs,
     stored_runs,
 )
-from experiment.runner import Resumable
 
 PACKAGE_ROOT = Path(experiment_package.__file__).resolve().parents[1]
 
@@ -171,19 +170,11 @@ def test_chk_needs_a_count_of_at_least_one(argv):
 def test_chk_is_refused_where_it_would_do_nothing(experiment, argv):
     """Only a cluster sweep has a job that ends before its runs do."""
     with pytest.raises(SystemExit, match="--chk only applies"):
-        run(experiment, Resumable(refuse_resumable), argv)
+        run(experiment, refuse_with_resume, argv)
 
 
-def refuse_resumable(configs, seeds, record, resume):
+def refuse_with_resume(configs, seeds, record, resume):
     raise AssertionError("nothing should have been computed")
-
-
-def test_chk_needs_a_resumable_shard_function(experiment):
-    """A plain shard function cannot checkpoint, so its runs would be lost at
-    the end of every job.
-    """
-    with pytest.raises(SystemExit, match="needs a Resumable shard function"):
-        run(experiment, refuse, ["sweep", "--slurm", "--chk", "2", "--component", "b"])
 
 
 @pytest.mark.parametrize("selection", [
@@ -198,7 +189,7 @@ def test_chk_needs_shards_of_one_run(experiment, selection):
     argv = ["sweep", "--slurm", "--chk", "2", *selection]
 
     with pytest.raises(SystemExit, match="needs shards of one run"):
-        run(experiment, Resumable(refuse_resumable), argv)
+        run(experiment, refuse_with_resume, argv)
 
 
 # --- single -----------------------------------------------------------------
@@ -929,10 +920,10 @@ def test_a_failing_slot_keeps_its_siblings_results(
     assert "4 run(s), 2 done, 2 pending" in invoke(slotted_run_py, "status")
 
 
-# --- resumable shard functions --------------------------------------------------
+# --- shard functions that can checkpoint ----------------------------------------
 
 
-RESUMABLE_RUN_PY = '''\
+CHECKPOINTING_RUN_PY = '''\
 import dataclasses
 from pathlib import Path
 
@@ -940,7 +931,6 @@ import numpy as np
 
 from experiment.commands import run
 from experiment.design import Component, Experiment
-from experiment.runner import Resumable
 
 
 @dataclasses.dataclass(frozen=True)
@@ -948,7 +938,8 @@ class Cfg:
     LR: float = 1e-3
 
 
-def process(configs, seeds, record, resume):
+def process(configs, seeds, record, resume=None):
+    assert resume is None
     return [{"reward": (np.arange(2), np.arange(2.0) + s)} for s in seeds]
 
 
@@ -962,22 +953,26 @@ EXPERIMENT = Experiment(
 )
 
 if __name__ == "__main__":
-    run(EXPERIMENT, Resumable(process))
+    run(EXPERIMENT, process)
 '''
 
 
 @pytest.fixture
-def resumable_run_py(tmp_path) -> Path:
+def checkpointing_run_py(tmp_path) -> Path:
     script = tmp_path / "run.py"
-    script.write_text(textwrap.dedent(RESUMABLE_RUN_PY))
+    script.write_text(textwrap.dedent(CHECKPOINTING_RUN_PY))
     return script
 
 
-def test_a_local_resumable_sweep_runs_each_run_in_one_go(resumable_run_py):
-    """Without a cluster job to resume in, a sweep computes each run in one go."""
-    invoke(resumable_run_py, "sweep", "--num-workers", "2")
+def test_a_local_sweep_runs_a_checkpointing_shard_function_in_one_go(
+    checkpointing_run_py,
+):
+    """Without a cluster job to resume in, a sweep gives the shard function no
+    resume, so it computes each run in one go.
+    """
+    invoke(checkpointing_run_py, "sweep", "--num-workers", "2")
 
-    assert "4 run(s), 4 done, 0 pending" in invoke(resumable_run_py, "status")
+    assert "4 run(s), 4 done, 0 pending" in invoke(checkpointing_run_py, "status")
 
 
 STOPPABLE_RUN_PY = '''\
@@ -988,7 +983,6 @@ from pathlib import Path
 from experiment.checkpoints import UNFINISHED
 from experiment.commands import run
 from experiment.design import Component, Experiment
-from experiment.runner import Resumable
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1016,7 +1010,7 @@ EXPERIMENT = Experiment(
 )
 
 if __name__ == "__main__":
-    run(EXPERIMENT, Resumable(process))
+    run(EXPERIMENT, process)
 '''
 
 

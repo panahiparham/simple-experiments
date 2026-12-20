@@ -9,7 +9,7 @@ from experiment.checkpoints import UNFINISHED
 from experiment.design import Component, Experiment
 from experiment.plan import plan_experiment
 from experiment.results import completed, load_metric, load_runs
-from experiment.runner import Resumable, run_shards
+from experiment.runner import run_shards
 
 
 @dataclasses.dataclass(frozen=True)
@@ -40,7 +40,7 @@ def test_each_shard_gets_its_components_recording_spec(tmp_path):
     assert seen == {1.0: {"loss": 1}, 2.0: {"q": 2}}
 
 
-# --- resumable shard functions ---------------------------------------------------
+# --- shard functions that can checkpoint ------------------------------------------
 
 
 def experiment_at(tmp_path):
@@ -55,36 +55,34 @@ class RecordingProcess:
     def __init__(self):
         self.calls = []
 
-    def __call__(self, configs, seeds, record, resume):
+    def __call__(self, configs, seeds, record, resume=None):
         self.calls.append(resume)
         return [{"x": (np.arange(1), np.array([seed]))} for seed in seeds]
 
 
-def test_a_resumable_shard_runs_in_one_go(tmp_path):
-    """Without a cluster job to resume in, a run is computed in one go whose
-    scratch folder is gone afterwards; nothing is left to resume from code
-    that may since have changed.
+def test_a_shard_whose_job_never_stops_gets_no_resume(tmp_path):
+    """Without a job that can end early, a shard function that could
+    checkpoint is called as any other and computes its runs in one go.
     """
     experiment = experiment_at(tmp_path)
     process = RecordingProcess()
 
-    saved = run_shards(experiment, plan_experiment(experiment), Resumable(process))
+    saved = run_shards(experiment, plan_experiment(experiment), process)
 
     assert saved == 2
-    assert len(process.calls) == 1
-    assert not process.calls[0].directory.exists()
+    assert process.calls == [None]
     assert len(completed(experiment)["a"]) == 2
 
 
-def test_a_resumable_shard_left_unfinished_is_an_error(tmp_path):
-    """Computed in one go, a shard has no later job to finish in."""
+def test_a_shard_left_unfinished_without_a_stop_is_an_error(tmp_path):
+    """Its job was not ending, so no later job would finish the runs."""
     experiment = experiment_at(tmp_path)
 
-    def never_done(configs, seeds, record, resume):
+    def never_done(configs, seeds, record, resume=None):
         return UNFINISHED
 
-    with pytest.raises(ValueError, match="unfinished after computing it in one go"):
-        run_shards(experiment, plan_experiment(experiment), Resumable(never_done))
+    with pytest.raises(ValueError, match="unfinished although its job"):
+        run_shards(experiment, plan_experiment(experiment), never_done)
 
 
 # --- stopping at the end of a job -------------------------------------------------
@@ -144,9 +142,9 @@ def test_a_run_stopped_mid_way_resumes_in_the_next_job(tmp_path, checkpoint_root
         return bool(first.started)
 
     stopped = run_shards(
-        experiment, shards[:1], Resumable(first), stop=ending_once_started
+        experiment, shards[:1], first, stop=ending_once_started
     )
-    resumed = run_shards(experiment, shards[:1], Resumable(after), stop=never_ending)
+    resumed = run_shards(experiment, shards[:1], after, stop=never_ending)
 
     assert (stopped, resumed) == (0, 1)
     assert after.resumed_from == [1]
@@ -167,23 +165,11 @@ def test_no_run_starts_once_the_job_is_ending(tmp_path, checkpoint_root):
         return bool(process.finished)
 
     saved = run_shards(
-        experiment, shards, Resumable(process), stop=ending_after_first_run
+        experiment, shards, process, stop=ending_after_first_run
     )
 
     assert saved == 1
     assert process.started == [shards[0].seeds[0]]
-
-
-def test_only_a_resumable_shard_function_can_be_stopped(tmp_path, checkpoint_root):
-    """A plain shard function has no way to checkpoint, so stopping it would
-    lose its runs' progress.
-    """
-    experiment, shards = one_run_shards(tmp_path)
-
-    with pytest.raises(ValueError, match="only a Resumable shard function"):
-        run_shards(
-            experiment, shards, lambda configs, seeds, record: [], stop=never_ending
-        )
 
 
 def test_a_stoppable_shard_holds_one_run(tmp_path, checkpoint_root):
@@ -196,6 +182,6 @@ def test_a_stoppable_shard_holds_one_run(tmp_path, checkpoint_root):
         run_shards(
             experiment,
             plan_experiment(experiment),
-            Resumable(StepProcess()),
+            StepProcess(),
             stop=never_ending,
         )

@@ -1357,7 +1357,6 @@ from pathlib import Path
 
 from experiment.commands import run
 from experiment.design import Component, Experiment
-from experiment.runner import Resumable
 
 EXPERIMENT = Experiment(
     name="toy",
@@ -1366,7 +1365,7 @@ EXPERIMENT = Experiment(
 )
 
 if __name__ == "__main__":
-    run(EXPERIMENT, Resumable(lambda configs, seeds, record, resume: []))
+    run(EXPERIMENT, lambda configs, seeds, record, resume=None: [])
 """
 
 

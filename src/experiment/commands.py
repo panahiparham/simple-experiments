@@ -38,7 +38,7 @@ from experiment.results import (
     merge_parts,
     stored_runs,
 )
-from experiment.runner import Process, Resumable, run_shards
+from experiment.runner import Process, run_shards
 
 __all__ = ["parse_overrides", "run"]
 
@@ -743,12 +743,10 @@ def _sync(experiment: Experiment, cluster: _Cluster, argv: list[str]) -> None:
 
 
 def _require_checkpointable(
-    experiment: Experiment, process: Process, args: argparse.Namespace
+    experiment: Experiment, args: argparse.Namespace
 ) -> None:
     """Refuse ``--chk`` for a sweep whose runs cannot each checkpoint alone."""
     label = experiment.name
-    if not isinstance(process, Resumable):
-        raise SystemExit(f"[{label}] --chk needs a Resumable shard function")
     for component in _select(experiment, args.component):
         size = args.shard_size or component.shard_size
         if size != 1:
@@ -774,7 +772,7 @@ def _dispatch(
     args = parser.parse_args(argv)
     checkpoint = cluster.chain > 1
     if checkpoint:
-        _require_checkpointable(experiment, process, args)
+        _require_checkpointable(experiment, args)
     if args.fresh and not args.yes:
         _start_fresh(experiment, _fresh_targets(experiment, mode, args), yes=False)
         return

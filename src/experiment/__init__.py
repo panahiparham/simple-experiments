@@ -26,19 +26,17 @@ from experiment.results import (
     load_runs,
     merge_parts,
 )
-from experiment.runner import Resumable, ResumableShardFn, ShardFn
+from experiment.runner import Process
 
 __all__ = [
     "TRACED",
     "UNFINISHED",
     "Component",
     "Experiment",
-    "Resumable",
-    "ResumableShardFn",
+    "Process",
     "Resume",
     "Run",
     "Shard",
-    "ShardFn",
     "SlurmResources",
     "completed",
     "config_id",
