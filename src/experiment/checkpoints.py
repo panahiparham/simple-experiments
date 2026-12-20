@@ -1,9 +1,9 @@
 """Where a checkpointed run keeps its checkpoint between cluster jobs.
 
-The harness owns a folder per run and nothing inside it but ``harness.json``,
-which records the code that wrote the checkpoint. What a checkpoint holds, and
-how it is laid out, is the project's business: the harness hands the folder to
-the shard function and only ever deletes it.
+The harness owns a folder per run. What a checkpoint holds, and how it is laid
+out, is the project's business: the harness hands the folder to the shard
+function and only ever deletes it. Like a stored result, a checkpoint belongs
+to its run, not to the code that wrote it; ``--fresh`` starts runs over.
 
 Checkpoints exist only in cluster jobs, which set ``$EXPERIMENT_CHECKPOINTS``;
 folders live under ``$EXPERIMENT_CHECKPOINTS/<experiment>/<component>/<run id>/``.
@@ -12,7 +12,6 @@ folders live under ``$EXPERIMENT_CHECKPOINTS/<experiment>/<component>/<run id>/`
 from __future__ import annotations
 
 import dataclasses
-import json
 import os
 import shutil
 from collections.abc import Callable
@@ -22,9 +21,6 @@ from experiment.design import Experiment
 from experiment.plan import Run
 
 __all__ = ["UNFINISHED", "Resume", "Unfinished", "clear", "discard", "prepare"]
-
-_HARNESS_FILE = "harness.json"
-
 
 @dataclasses.dataclass(frozen=True)
 class Resume:
@@ -63,28 +59,17 @@ def _directory(experiment: Experiment, component: str, run: Run) -> Path:
 
 
 def prepare(experiment: Experiment, component: str, run: Run) -> Path:
-    """The run's checkpoint folder, emptied if other code wrote it.
-
-    Code is told apart by ``$EXPERIMENT_CODE``, the commit a cluster job runs.
-    A checkpoint from another commit may not fit this one's state, so the run
-    starts over rather than resuming it.
+    """The run's checkpoint folder, holding whatever checkpoint it has.
 
     Returns:
-        The folder, which exists and records the current code.
+        The folder, which exists.
     """
     directory = _directory(experiment, component, run)
-    stamp = {"code": os.environ.get("EXPERIMENT_CODE", "")}
-    marker = directory / _HARNESS_FILE
-    if marker.is_file() and json.loads(marker.read_text()) == stamp:
-        return directory
-
-    shutil.rmtree(directory, ignore_errors=True)
     try:
-        directory.mkdir(parents=True)
+        directory.mkdir(parents=True, exist_ok=True)
     except FileNotFoundError:
         # A run finishing meanwhile removed a parent this had just created.
-        directory.mkdir(parents=True)
-    marker.write_text(json.dumps(stamp))
+        directory.mkdir(parents=True, exist_ok=True)
     return directory
 
 
