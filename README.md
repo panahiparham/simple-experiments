@@ -157,7 +157,9 @@ run.py sweep --component tuned --fresh --yes            # every run of tuned
 run.py sweep --fresh --yes                              # every stored result
 ```
 
-With `--slurm`, the results are deleted both locally and on the cluster.
+With `--slurm`, the results are deleted both locally and on the cluster. A
+fresh sweep on the cluster also deletes the checkpoints of the components it
+starts over, so every run starts from the beginning.
 
 ### Checkpoint runs past a job's time limit
 

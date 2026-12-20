@@ -21,7 +21,7 @@ from pathlib import Path
 from experiment.design import Experiment
 from experiment.plan import Run
 
-__all__ = ["UNFINISHED", "Resume", "Unfinished", "discard", "prepare"]
+__all__ = ["UNFINISHED", "Resume", "Unfinished", "clear", "discard", "prepare"]
 
 _HARNESS_FILE = "harness.json"
 
@@ -99,3 +99,19 @@ def discard(experiment: Experiment, component: str, run: Run) -> None:
             parent.rmdir()
         except OSError:
             return  # another run still keeps a checkpoint there
+
+
+def clear(experiment: Experiment, components: list[str] | None) -> None:
+    """Delete the checkpoints of ``components``, or with ``None`` every
+    checkpoint of the experiment, so their runs start over.
+
+    Outside a cluster job ``$EXPERIMENT_CHECKPOINTS`` is unset and there are no
+    checkpoints to delete.
+    """
+    configured = os.environ.get("EXPERIMENT_CHECKPOINTS")
+    if not configured:
+        return
+    root = Path(configured) / experiment.name
+    targets = [root] if components is None else [root / c for c in components]
+    for directory in targets:
+        shutil.rmtree(directory, ignore_errors=True)

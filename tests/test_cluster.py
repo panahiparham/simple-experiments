@@ -1221,6 +1221,18 @@ def test_a_checkpointed_array_keeps_checkpoints_of_the_dispatched_code(
     assert f"EXPERIMENT_CHECKPOINTS={root}/checkpoints" in array
 
 
+def test_every_plan_job_knows_where_checkpoints_are_kept(cluster, repo, capsys):
+    """A --fresh plan job clears checkpoints whether or not the sweep uses
+    --chk, so it needs the checkpoint root either way.
+    """
+    root = cluster()
+
+    dispatch_sweep(repo, 2)
+
+    plan = submitted(capsys.readouterr().out)[0]
+    assert f"EXPERIMENT_CHECKPOINTS={root}/checkpoints" in plan
+
+
 def test_a_cluster_can_keep_checkpoints_elsewhere(cluster, repo, capsys):
     """Checkpoints can be large, so a cluster may put them on scratch space."""
     cluster()

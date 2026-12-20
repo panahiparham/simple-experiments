@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from types import FrameType
 
-from experiment import chain, slurm
+from experiment import chain, checkpoints, slurm
 from experiment.design import Component, Experiment
 from experiment.plan import (
     Phase,
@@ -532,6 +532,7 @@ def _sweep(experiment: Experiment, process: Process, argv: list[str]) -> None:
         targets = _fresh_targets(experiment, "sweep", args)
         if not _start_fresh(experiment, targets, yes=args.yes):
             return
+        checkpoints.clear(experiment, args.component)
 
     if args.write_plan is not None:
         _write_plan(experiment, args)

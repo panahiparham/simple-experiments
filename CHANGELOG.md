@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+### Changed
+
+- A fresh sweep on the cluster also deletes the checkpoints of the components
+  it starts over, so a `--chk` run cannot resume from a leftover checkpoint.
+
 ## [0.5.1] - 2026-12-20
 
 ### Fixed
