@@ -748,6 +748,7 @@ def _submit_sweep(  # noqa: PLR0913
     account: str,
     resources: dict[str, Any],
     *,
+    accounts: list[str],
     runid: str,
     rundir: str,
     run_py_rel: str,
@@ -756,7 +757,9 @@ def _submit_sweep(  # noqa: PLR0913
     links: int,
     dry_run: bool,
 ) -> dict[str, str]:
-    """Submit a sweep's plan, array and merge jobs; returns their ids."""
+    """Submit a sweep's plan, an array under each of ``accounts`` and a merge,
+    with the plan and merge under ``account``; returns their ids.
+    """
     start_mps = _START_MPS if _uses_mps(resources) else ""
     checkpoint = links > 1
     workers, rest = _num_workers(argv)
@@ -784,23 +787,27 @@ def _submit_sweep(  # noqa: PLR0913
     env = {"EXPERIMENT_CHECKPOINTS": checkpoint_root} if checkpoint else None
     # The filters and overrides in `rest` are baked into the plan already, so
     # a task needs nothing beyond its own index.
-    sweep_job = chain.Job(
-        flags=[
-            *_sbatch_flags(account, resources),
-            f"--output={rundir}/logs/sweep-%A_%a.out",
-            *([_CHECKPOINT_SIGNAL] if checkpoint else []),
+    sweep_wrap = _claim(
+        rundir, 'sweep-"${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}".out'
+    ) + start_mps + _job_command(
+        rundir, run_py_rel, venv_path, "sweep",
+        [
+            "--plan", plan_file, "--worker-index", _TASK_ID,
+            *(["--checkpoint"] if checkpoint else []),
         ],
-        wrap=_claim(
-            rundir, 'sweep-"${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}".out'
-        ) + start_mps + _job_command(
-            rundir, run_py_rel, venv_path, "sweep",
-            [
-                "--plan", plan_file, "--worker-index", _TASK_ID,
-                *(["--checkpoint"] if checkpoint else []),
-            ],
-            src_dirs=cfg.src_dirs, env=env, replace_shell=checkpoint,
-        ),
+        src_dirs=cfg.src_dirs, env=env, replace_shell=checkpoint,
     )
+    sweep_jobs = {
+        sweep_account: chain.Job(
+            flags=[
+                *_sbatch_flags(sweep_account, resources),
+                f"--output={rundir}/logs/sweep-%A_%a.out",
+                *([_CHECKPOINT_SIGNAL] if checkpoint else []),
+            ],
+            wrap=sweep_wrap,
+        )
+        for sweep_account in accounts
+    }
     merge_job = chain.Job(
         flags=[
             *_sbatch_flags(account, cheap),
@@ -823,23 +830,27 @@ def _submit_sweep(  # noqa: PLR0913
             links=links,
             name=f"sweep-{runid}",
             plan=["--write-plan", plan_file, "--num-workers", str(workers), *rest],
-            sweep=sweep_job,
+            sweep=sweep_jobs[account],
             merge=merge_job,
         ))
-    array = _submit(cfg, chain.sbatch_argv(
-        sweep_job,
-        f"--job-name=sweep-{runid}",
-        f"--dependency=afterok:{plan or '<plan-id>'}",
-        # Slurm otherwise leaves a job whose dependency failed pending forever.
-        "--kill-on-invalid-dep=yes",
-        f"--array=0-{workers - 1}",
-    ), dry_run=dry_run)
+    arrays = {
+        f"array:{sweep_account}": _submit(cfg, chain.sbatch_argv(
+            job,
+            f"--job-name=sweep-{runid}",
+            f"--dependency=afterok:{plan or '<plan-id>'}",
+            # Slurm otherwise leaves a job whose dependency failed pending forever.
+            "--kill-on-invalid-dep=yes",
+            f"--array=0-{workers - 1}",
+        ), dry_run=dry_run)
+        for sweep_account, job in sweep_jobs.items()
+    }
     merge = _submit(cfg, chain.sbatch_argv(
         merge_job,
-        # Whatever the array finished is merged, however the array ended.
-        f"--dependency=afterany:{array or '<array-id>'}",
+        # Whatever the arrays finished is merged, however each ended.
+        "--dependency=afterany:"
+        + ":".join(array or "<array-id>" for array in arrays.values()),
     ), dry_run=dry_run)
-    return {"plan": plan, "array": array, "merge": merge}
+    return {"plan": plan, **arrays, "merge": merge}
 
 
 def _submit_single(  # noqa: PLR0913
@@ -918,7 +929,8 @@ def dispatch(  # noqa: PLR0913
     resources = {
         **resources_for(cfg, experiment), "comment": _tag(label, components)
     }
-    account = _home_account(cfg, _accounts(cfg, resources))
+    accounts = _accounts(cfg, resources)
+    account = _home_account(cfg, accounts)
     venv = venv_name(resources)
     sha = _snapshot_worktree() if wip else _require_clean_tree()
     runid = f"{label}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{sha[:7]}"
@@ -956,7 +968,7 @@ def dispatch(  # noqa: PLR0913
 
     if mode == "sweep":
         jobs = _submit_sweep(
-            cfg, account, resources, runid=runid, rundir=rundir,
+            cfg, account, resources, accounts=accounts, runid=runid, rundir=rundir,
             run_py_rel=run_py_rel, venv_path=venv_path, argv=argv, links=links,
             dry_run=dry_run,
         )

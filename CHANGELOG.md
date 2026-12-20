@@ -17,6 +17,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 - A sweep task or single job exits without working when another copy of it
   has started, which it records under `claims/` in the run dir. The copy that
   starts first cancels the others.
+- A sweep submits a copy of its array under every listed account, so each
+  task runs under whichever account starts it first.
 
 ### Changed
 
