@@ -13,6 +13,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
   as `sshare` reports it, and names that account. It falls back to the first
   account when `sshare` gives no answer, and refuses an account `sshare` does
   not list.
+- `status --slurm` names every account a dispatch may run its jobs under.
 
 ### Changed
 

@@ -1149,8 +1149,10 @@ def report_resources(
     cfg = load_config(config_path, cluster)
     resources = resources_for(cfg, experiment)
     mps = ", mps" if _uses_mps(resources) else ""
-    flags = " ".join(_sbatch_flags(_accounts(cfg, resources)[0], resources))
-    print(f"[{experiment.name}] {venv_name(resources)} venv{mps}: {flags}")
+    accounts = " or ".join(_accounts(cfg, resources))
+    flags = "".join(f" {flag}" for flag in resource_flags(resources))
+    print(f"[{experiment.name}] {venv_name(resources)} venv{mps}, "
+          f"account {accounts}:{flags}")
 
 
 def status(*, label: str, config_path: str | Path | None = None) -> None:

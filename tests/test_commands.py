@@ -604,7 +604,7 @@ def test_status_with_slurm_reports_what_a_dispatch_would_request(
     ))
 
     assert resources == (
-        "[toy] gpu venv, mps: --account=def-a --time=9:00:00 "
+        "[toy] gpu venv, mps, account def-a: --time=9:00:00 "
         "--mem-per-cpu=4G --gpus-per-node=1"
     )
 
@@ -616,7 +616,17 @@ def test_status_with_slurm_reports_no_mps_for_a_cpu_job(
         '[clusters.cedar]\naccount = ["def-a"]\n[slurm]\nmps = true\n'
     ))
 
-    assert resources == "[toy] cpu venv: --account=def-a"
+    assert resources == "[toy] cpu venv, account def-a:"
+
+
+def test_status_with_slurm_reports_every_account_a_dispatch_may_use(
+    experiment, tmp_path, capsys
+):
+    resources = slurm_status(experiment, tmp_path, capsys, (
+        '[clusters.cedar]\naccount = ["def-a", "def-b"]\n'
+    ))
+
+    assert resources == "[toy] cpu venv, account def-a or def-b:"
 
 
 def test_status_with_slurm_needs_an_account(experiment, tmp_path, capsys):
@@ -639,7 +649,7 @@ def test_status_with_slurm_reports_the_default_clusters_account(
 ):
     resources = slurm_status(experiment, tmp_path, capsys, TWO_ACCOUNTS)
 
-    assert resources == "[toy] cpu venv: --account=def-a"
+    assert resources == "[toy] cpu venv, account def-a:"
 
 
 @pytest.mark.parametrize("flags", [["--cluster", "fir"], ["--cluster=fir"]])
@@ -648,7 +658,7 @@ def test_status_with_slurm_reports_the_named_clusters_account(
 ):
     resources = slurm_status(experiment, tmp_path, capsys, TWO_ACCOUNTS, flags)
 
-    assert resources == "[toy] cpu venv: --account=def-b"
+    assert resources == "[toy] cpu venv, account def-b:"
 
 
 def test_status_with_slurm_reports_the_experiments_clusters_account(
@@ -658,7 +668,7 @@ def test_status_with_slurm_reports_the_experiments_clusters_account(
 
     resources = slurm_status(experiment, tmp_path, capsys, TWO_ACCOUNTS)
 
-    assert resources == "[toy] cpu venv: --account=def-b"
+    assert resources == "[toy] cpu venv, account def-b:"
 
 
 def test_a_cluster_flag_overrides_the_experiments_cluster(
@@ -670,7 +680,7 @@ def test_a_cluster_flag_overrides_the_experiments_cluster(
         experiment, tmp_path, capsys, TWO_ACCOUNTS, ["--cluster", "cedar"]
     )
 
-    assert resources == "[toy] cpu venv: --account=def-a"
+    assert resources == "[toy] cpu venv, account def-a:"
 
 
 def test_a_cluster_flag_without_a_name_is_refused(experiment):
