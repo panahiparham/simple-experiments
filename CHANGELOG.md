@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-20
+
+### Fixed
+
+- The message after a cluster dispatch names `run.py queue`, which reports the
+  dispatched jobs, instead of `run.py status`, which reads only local results.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added
@@ -15,7 +22,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
   outlast the job. Slurm signals the job 15 minutes before its time limit and
   `Resume.should_stop()` then returns `True`. The merge job stores the finished
   runs and resubmits the unfinished ones, which continue from their
-  checkpoints, until N array jobs have run. `run.py status` lists the
+  checkpoints, until N array jobs have run. `run.py queue` lists the
   resubmitted jobs. It needs shards of one run. The shard function is given
   `resume=` only in a `--chk` job, so the same function serves both.
 - Checkpoints are kept per run, under
@@ -117,7 +124,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 First release: declarative sweeps, sharded runs, one SQLite results database
 per component, and a CLI shared between local and SLURM execution.
 
-[Unreleased]: https://github.com/panahiparham/simple-experiments/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/panahiparham/simple-experiments/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/panahiparham/simple-experiments/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/panahiparham/simple-experiments/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/panahiparham/simple-experiments/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/panahiparham/simple-experiments/compare/v0.3.0...v0.4.0
