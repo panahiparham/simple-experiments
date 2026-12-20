@@ -855,9 +855,9 @@ def _submit_sweep(  # noqa: PLR0913
 
 def _submit_single(  # noqa: PLR0913
     cfg: ClusterConfig,
-    account: str,
     resources: dict[str, Any],
     *,
+    accounts: list[str],
     runid: str,
     rundir: str,
     run_py_rel: str,
@@ -865,18 +865,22 @@ def _submit_single(  # noqa: PLR0913
     argv: list[str],
     dry_run: bool,
 ) -> dict[str, str]:
-    """Submit a single job; returns its id."""
+    """Submit a copy of a single job under each of ``accounts``; returns their
+    ids.
+    """
     start_mps = _START_MPS if _uses_mps(resources) else ""
-    return {"single": _submit(cfg, _sbatch_argv(
-        account, resources,
-        f"--job-name=single-{runid}",
-        f"--output={rundir}/logs/single-%j.out",
-        wrap=_claim(rundir, 'single-"$SLURM_JOB_ID".out') + start_mps
-        + _job_command(
-            rundir, run_py_rel, venv_path, "single", argv,
-            src_dirs=cfg.src_dirs,
-        ),
-    ), dry_run=dry_run)}
+    wrap = _claim(rundir, 'single-"$SLURM_JOB_ID".out') + start_mps + _job_command(
+        rundir, run_py_rel, venv_path, "single", argv, src_dirs=cfg.src_dirs,
+    )
+    return {
+        f"single:{account}": _submit(cfg, _sbatch_argv(
+            account, resources,
+            f"--job-name=single-{runid}",
+            f"--output={rundir}/logs/single-%j.out",
+            wrap=wrap,
+        ), dry_run=dry_run)
+        for account in accounts
+    }
 
 
 def dispatch(  # noqa: PLR0913
@@ -974,7 +978,7 @@ def dispatch(  # noqa: PLR0913
         )
     else:
         jobs = _submit_single(
-            cfg, account, resources, runid=runid, rundir=rundir,
+            cfg, resources, accounts=accounts, runid=runid, rundir=rundir,
             run_py_rel=run_py_rel, venv_path=venv_path, argv=argv,
             dry_run=dry_run,
         )

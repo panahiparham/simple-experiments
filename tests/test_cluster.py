@@ -1731,3 +1731,21 @@ def test_a_raced_sweep_merges_once_every_array_ends(cluster, repo, sbatch_calls)
 
     *_, merge = sbatch_calls()
     assert flag(merge, "--dependency") == "afterany:101:102"
+
+
+def test_a_single_job_is_submitted_under_every_account(cluster, repo, sbatch_calls):
+    cluster()
+
+    slurm.dispatch(
+        experiment=experiment_at(
+            repo / "results", SlurmResources(account=["def-a", "def-b"])
+        ),
+        run_py=repo / "run.py",
+        mode="single",
+        argv=["--seed", "0"],
+    )
+
+    first, second = sbatch_calls()
+    assert (flag(first, "--account"), flag(second, "--account")) == ("def-a", "def-b")
+    assert flag(first, "--job-name") == flag(second, "--job-name")
+    assert first[-1] == second[-1]
