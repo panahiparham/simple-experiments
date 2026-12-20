@@ -169,14 +169,20 @@ run.py sweep --num-workers 6 --slurm --chk 2
 ```
 
 `--chk N` with N above 1 turns checkpointing on and lets the sweep run up to N
-array jobs; the default of 1 leaves it off. It needs a shard function wrapped in `Resumable` and shards of one run, and a
-dispatch that has neither is refused before anything is submitted.
+array jobs; the default of 1 leaves it off. It needs shards of one run, and a
+dispatch with larger shards is refused before anything is submitted.
+
+With `--chk`, the shard function is also given `resume=`. Without it, the
+function is called with its usual three arguments, so one function can serve
+both:
 
 ```python
-from experiment import Resumable, UNFINISHED
+from experiment import UNFINISHED
 
 
-def process_shard(configs, seeds, record, resume):
+def process_shard(configs, seeds, record, resume=None):
+    if resume is None:
+        return results(run_to_the_end(configs, seeds))
     state = load(resume.directory) or start(configs, seeds)
     while not finished(state):
         state = advance(state)
@@ -187,7 +193,7 @@ def process_shard(configs, seeds, record, resume):
 
 
 if __name__ == "__main__":
-    run(EXPERIMENT, Resumable(process_shard))
+    run(EXPERIMENT, process_shard)
 ```
 
 `resume.directory` is the run's own checkpoint folder, empty when the run
@@ -206,9 +212,6 @@ A run still unfinished after N arrays keeps its checkpoint. A later `--chk`
 sweep from the same commit continues it. A checkpoint written by another commit
 is discarded and its run starts over. A run's checkpoint is deleted once its
 result is stored.
-
-Without `--chk`, and locally, a `Resumable` shard function computes each run
-in one go, with a scratch folder that is deleted afterwards.
 
 ### Sync with the cluster
 

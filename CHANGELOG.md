@@ -7,7 +7,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-19
+## [0.5.0] - 2026-12-20
 
 ### Added
 
@@ -16,7 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
   `Resume.should_stop()` then returns `True`. The merge job stores the finished
   runs and resubmits the unfinished ones, which continue from their
   checkpoints, until N array jobs have run. `run.py status` lists the
-  resubmitted jobs. It needs a `Resumable` shard function and shards of one run.
+  resubmitted jobs. It needs shards of one run. The shard function is given
+  `resume=` only in a `--chk` job, so the same function serves both.
 - Checkpoints are kept per run, under
   `<checkpoints>/<experiment>/<component>/<run id>/`.
 
@@ -26,8 +27,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
   jobs dispatched up front for each chunk. Drop `checkpointing=` from the
   experiment and dispatch the sweep with `--chk` instead. `single` no longer
   checkpoints.
-- **Breaking:** `Resume.chunks`. A resumable shard function now runs until
-  `Resume.should_stop()` returns `True` instead of computing one chunk per call.
+- **Breaking:** `Resume.chunks`. A shard function given `resume=` now runs
+  until `Resume.should_stop()` returns `True` instead of computing one chunk per
+  call.
+- **Breaking:** `Resumable`, `ResumableShardFn` and `ShardFn`. Pass the shard
+  function to `run` unwrapped, with a `resume=None` parameter if it checkpoints.
+  `Process` names the shard function's type.
 
 ## [0.4.1] - 2026-12-06
 
