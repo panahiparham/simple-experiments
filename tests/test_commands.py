@@ -327,6 +327,27 @@ def test_sweep_fresh_without_yes_previews(experiment, capsys):
     assert len(completed(experiment)["a"]) == 6
 
 
+def test_a_fresh_plan_step_clears_the_named_components_checkpoints(
+    experiment, tmp_path, monkeypatch
+):
+    """On the cluster the plan job carries out --fresh, so leftover checkpoints
+    of the components it starts over are gone before any run resumes them,
+    and other components' checkpoints are kept.
+    """
+    root = tmp_path / "checkpoints"
+    monkeypatch.setenv("EXPERIMENT_CHECKPOINTS", str(root))
+    for component in ("a", "b"):
+        (root / "toy" / component / "run").mkdir(parents=True)
+
+    run(experiment, refuse, [
+        "sweep", "--fresh", "--yes", "--component", "a",
+        "--write-plan", str(tmp_path / "plan.pickle"), "--num-workers", "1",
+    ])
+
+    assert not (root / "toy" / "a").exists()
+    assert (root / "toy" / "b" / "run").is_dir()
+
+
 # --- a sweep split into steps -----------------------------------------------
 
 
