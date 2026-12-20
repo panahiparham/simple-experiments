@@ -473,6 +473,20 @@ _CHECKPOINT_MARGIN_SECONDS = 15 * 60
 _CHECKPOINT_SIGNAL = f"--signal=B:USR1@{_CHECKPOINT_MARGIN_SECONDS}"
 
 
+def _claim(rundir: str, log: str) -> str:
+    """The shell a job runs first, so that of its copies under other accounts
+    only the first to start works on its task. A later copy exits cleanly, and
+    removes its log so the task keeps one. mkdir is atomic on a shared
+    filesystem, so two copies starting together cannot both win.
+    """
+    claims = f"{shlex.quote(rundir)}/claims/\"$SLURM_JOB_NAME\""
+    return (
+        f"mkdir -p {claims} && "
+        f'{{ mkdir {claims}/"${{SLURM_ARRAY_TASK_ID:-0}}" 2>/dev/null || '
+        f"{{ rm -f {shlex.quote(rundir)}/logs/{log}; exit 0; }}; }} && "
+    )
+
+
 def _uses_mps(resources: dict[str, Any]) -> bool:
     """Whether a job starts an MPS server, which only a GPU job can use."""
     return bool(resources.get("mps")) and int(resources.get("gpus", 0)) > 0
@@ -767,7 +781,9 @@ def _submit_sweep(  # noqa: PLR0913
             f"--output={rundir}/logs/sweep-%A_%a.out",
             *([_CHECKPOINT_SIGNAL] if checkpoint else []),
         ],
-        wrap=start_mps + _job_command(
+        wrap=_claim(
+            rundir, 'sweep-"${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}".out'
+        ) + start_mps + _job_command(
             rundir, run_py_rel, venv_path, "sweep",
             [
                 "--plan", plan_file, "--worker-index", _TASK_ID,
@@ -835,7 +851,8 @@ def _submit_single(  # noqa: PLR0913
         account, resources,
         f"--job-name=single-{runid}",
         f"--output={rundir}/logs/single-%j.out",
-        wrap=start_mps + _job_command(
+        wrap=_claim(rundir, 'single-"$SLURM_JOB_ID".out') + start_mps
+        + _job_command(
             rundir, run_py_rel, venv_path, "single", argv,
             src_dirs=cfg.src_dirs,
         ),
