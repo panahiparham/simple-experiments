@@ -65,8 +65,12 @@ def submitted(path: Path) -> list[str]:
 
 
 def links_used(path: Path) -> int:
-    """How many sweep arrays the chain has run, the dispatched one included."""
-    return 1 + len(submitted(path)) // 2
+    """How many links the chain has run, the dispatched one included. Each
+    later link logged one merge job, however many arrays it submitted.
+    """
+    log = path.with_name(JOBS_LOG)
+    lines = log.read_text().splitlines() if log.exists() else []
+    return 1 + sum(line.startswith("merge ") for line in lines)
 
 
 def sbatch_argv(job: Job, *extra: str) -> list[str]:
