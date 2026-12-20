@@ -668,6 +668,125 @@ def _job_ids(cfg: ClusterConfig, state: dict) -> str:
 # --- public API --------------------------------------------------------------------
 
 
+def _submit_sweep(  # noqa: PLR0913
+    cfg: ClusterConfig,
+    resources: dict[str, Any],
+    *,
+    rundir: str,
+    run_py_rel: str,
+    venv_path: str,
+    argv: list[str],
+    links: int,
+    dry_run: bool,
+) -> dict[str, str]:
+    """Submit a sweep's plan, array and merge jobs; returns their ids."""
+    start_mps = _START_MPS if _uses_mps(resources) else ""
+    checkpoint = links > 1
+    workers, rest = _num_workers(argv)
+    plan_file = f"{rundir}/plan.pickle"
+    checkpoint_root = _remote_checkpoints(cfg)
+    chain_file = f"{rundir}/chain.json"
+    # Deciding a plan and merging sqlite parts never touch a GPU, so neither
+    # job may inherit the array's. Otherwise each queues for scarce hardware
+    # it cannot use, with the array waiting behind the first of them.
+    cheap = {**resources, "gpus": 0}
+    # One job decides the plan, so every task works from the same one. Tasks
+    # deciding it for themselves would each see whatever happened to be
+    # stored when they started, and could disagree about who runs what.
+    plan = _submit(cfg, _sbatch_argv(
+        cfg, cheap,
+        "--job-name=plan",
+        f"--output={rundir}/logs/plan-%j.out",
+        # A --fresh plan job also clears the components' checkpoints.
+        wrap=_job_command(rundir, run_py_rel, venv_path, "sweep",
+                          ["--write-plan", plan_file,
+                           "--num-workers", str(workers), *rest],
+                          src_dirs=cfg.src_dirs,
+                          env={"EXPERIMENT_CHECKPOINTS": checkpoint_root}),
+    ), dry_run=dry_run)
+    env = {"EXPERIMENT_CHECKPOINTS": checkpoint_root} if checkpoint else None
+    # The filters and overrides in `rest` are baked into the plan already, so
+    # a task needs nothing beyond its own index.
+    sweep_job = chain.Job(
+        flags=[
+            *_sbatch_flags(cfg, resources),
+            "--job-name=sweep",
+            f"--output={rundir}/logs/sweep-%A_%a.out",
+            *([_CHECKPOINT_SIGNAL] if checkpoint else []),
+        ],
+        wrap=start_mps + _job_command(
+            rundir, run_py_rel, venv_path, "sweep",
+            [
+                "--plan", plan_file, "--worker-index", _TASK_ID,
+                *(["--checkpoint"] if checkpoint else []),
+            ],
+            src_dirs=cfg.src_dirs, env=env, replace_shell=checkpoint,
+        ),
+    )
+    merge_job = chain.Job(
+        flags=[
+            *_sbatch_flags(cfg, cheap),
+            "--job-name=merge",
+            f"--output={rundir}/logs/merge-%j.out",
+        ],
+        # Only the components this sweep planned, so it never merges
+        # another sweep's parts while that sweep is still writing them.
+        wrap=_job_command(
+            rundir, run_py_rel, venv_path, "sweep",
+            [
+                "--merge-only", *_component_args(rest),
+                *(["--chain", chain_file] if checkpoint else []),
+            ],
+            src_dirs=cfg.src_dirs,
+        ),
+    )
+    if checkpoint:
+        _write_chain(cfg, chain_file, chain.Chain(
+            links=links,
+            plan=["--write-plan", plan_file, "--num-workers", str(workers), *rest],
+            sweep=sweep_job,
+            merge=merge_job,
+        ))
+    array = _submit(cfg, chain.sbatch_argv(
+        sweep_job,
+        f"--dependency=afterok:{plan or '<plan-id>'}",
+        # Slurm otherwise leaves a job whose dependency failed pending forever.
+        "--kill-on-invalid-dep=yes",
+        f"--array=0-{workers - 1}",
+    ), dry_run=dry_run)
+    merge = _submit(cfg, chain.sbatch_argv(
+        merge_job,
+        # A chain merges whatever its array finished, however the array ended.
+        f"--dependency={'afterany' if checkpoint else 'afterok'}:"
+        f"{array or '<array-id>'}",
+        "--kill-on-invalid-dep=yes",
+    ), dry_run=dry_run)
+    return {"plan": plan, "array": array, "merge": merge}
+
+
+def _submit_single(  # noqa: PLR0913
+    cfg: ClusterConfig,
+    resources: dict[str, Any],
+    *,
+    rundir: str,
+    run_py_rel: str,
+    venv_path: str,
+    argv: list[str],
+    dry_run: bool,
+) -> dict[str, str]:
+    """Submit a single job; returns its id."""
+    start_mps = _START_MPS if _uses_mps(resources) else ""
+    return {"single": _submit(cfg, _sbatch_argv(
+        cfg, resources,
+        "--job-name=single",
+        f"--output={rundir}/logs/single-%j.out",
+        wrap=start_mps + _job_command(
+            rundir, run_py_rel, venv_path, "single", argv,
+            src_dirs=cfg.src_dirs,
+        ),
+    ), dry_run=dry_run)}
+
+
 def dispatch(  # noqa: PLR0913
     *,
     experiment: Experiment,
@@ -752,99 +871,16 @@ def dispatch(  # noqa: PLR0913
     if not venv_path:
         raise SystemExit("build_env.sh did not report a venv")
 
-    start_mps = _START_MPS if _uses_mps(resources) else ""
-    checkpoint = links > 1
     if mode == "sweep":
-        workers, rest = _num_workers(argv)
-        plan_file = f"{rundir}/plan.pickle"
-        checkpoint_root = _remote_checkpoints(cfg)
-        chain_file = f"{rundir}/chain.json"
-        # Deciding a plan and merging sqlite parts never touch a GPU, so neither
-        # job may inherit the array's. Otherwise each queues for scarce hardware
-        # it cannot use, with the array waiting behind the first of them.
-        cheap = {**resources, "gpus": 0}
-        # One job decides the plan, so every task works from the same one. Tasks
-        # deciding it for themselves would each see whatever happened to be
-        # stored when they started, and could disagree about who runs what.
-        plan = _submit(cfg, _sbatch_argv(
-            cfg, cheap,
-            "--job-name=plan",
-            f"--output={rundir}/logs/plan-%j.out",
-            # A --fresh plan job also clears the components' checkpoints.
-            wrap=_job_command(rundir, run_py_rel, venv_path, "sweep",
-                              ["--write-plan", plan_file,
-                               "--num-workers", str(workers), *rest],
-                              src_dirs=cfg.src_dirs,
-                              env={"EXPERIMENT_CHECKPOINTS": checkpoint_root}),
-        ), dry_run=dry_run)
-        env = {"EXPERIMENT_CHECKPOINTS": checkpoint_root} if checkpoint else None
-        # The filters and overrides in `rest` are baked into the plan already, so
-        # a task needs nothing beyond its own index.
-        sweep_job = chain.Job(
-            flags=[
-                *_sbatch_flags(cfg, resources),
-                "--job-name=sweep",
-                f"--output={rundir}/logs/sweep-%A_%a.out",
-                *([_CHECKPOINT_SIGNAL] if checkpoint else []),
-            ],
-            wrap=start_mps + _job_command(
-                rundir, run_py_rel, venv_path, "sweep",
-                [
-                    "--plan", plan_file, "--worker-index", _TASK_ID,
-                    *(["--checkpoint"] if checkpoint else []),
-                ],
-                src_dirs=cfg.src_dirs, env=env, replace_shell=checkpoint,
-            ),
+        jobs = _submit_sweep(
+            cfg, resources, rundir=rundir, run_py_rel=run_py_rel,
+            venv_path=venv_path, argv=argv, links=links, dry_run=dry_run,
         )
-        merge_job = chain.Job(
-            flags=[
-                *_sbatch_flags(cfg, cheap),
-                "--job-name=merge",
-                f"--output={rundir}/logs/merge-%j.out",
-            ],
-            # Only the components this sweep planned, so it never merges
-            # another sweep's parts while that sweep is still writing them.
-            wrap=_job_command(
-                rundir, run_py_rel, venv_path, "sweep",
-                [
-                    "--merge-only", *_component_args(rest),
-                    *(["--chain", chain_file] if checkpoint else []),
-                ],
-                src_dirs=cfg.src_dirs,
-            ),
-        )
-        if checkpoint:
-            _write_chain(cfg, chain_file, chain.Chain(
-                links=links,
-                plan=["--write-plan", plan_file, "--num-workers", str(workers), *rest],
-                sweep=sweep_job,
-                merge=merge_job,
-            ))
-        array = _submit(cfg, chain.sbatch_argv(
-            sweep_job,
-            f"--dependency=afterok:{plan or '<plan-id>'}",
-            # Slurm otherwise leaves a job whose dependency failed pending forever.
-            "--kill-on-invalid-dep=yes",
-            f"--array=0-{workers - 1}",
-        ), dry_run=dry_run)
-        merge = _submit(cfg, chain.sbatch_argv(
-            merge_job,
-            # A chain merges whatever its array finished, however the array ended.
-            f"--dependency={'afterany' if checkpoint else 'afterok'}:"
-            f"{array or '<array-id>'}",
-            "--kill-on-invalid-dep=yes",
-        ), dry_run=dry_run)
-        jobs = {"plan": plan, "array": array, "merge": merge}
     else:
-        jobs = {"single": _submit(cfg, _sbatch_argv(
-            cfg, resources,
-            "--job-name=single",
-            f"--output={rundir}/logs/single-%j.out",
-            wrap=start_mps + _job_command(
-                rundir, run_py_rel, venv_path, "single", argv,
-                src_dirs=cfg.src_dirs,
-            ),
-        ), dry_run=dry_run)}
+        jobs = _submit_single(
+            cfg, resources, rundir=rundir, run_py_rel=run_py_rel,
+            venv_path=venv_path, argv=argv, dry_run=dry_run,
+        )
 
     if dry_run:
         _ssh(cfg, f"rm -rf {shlex.quote(rundir)}")
