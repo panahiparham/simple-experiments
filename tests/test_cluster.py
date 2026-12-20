@@ -107,33 +107,31 @@ def dispatch_sweep(repo: Path, workers: int) -> None:
     )
 
 
+def job_name(line: str) -> str:
+    return line.split("--job-name=", 1)[1].split(" ", 1)[0].split("-", 1)[0]
+
+
 def job_names(out: str) -> list[str]:
-    return [
-        line.split("--job-name=", 1)[1].split(" ", 1)[0]
-        for line in out.strip().splitlines()
-    ]
+    return [job_name(line) for line in out.strip().splitlines()]
 
 
 def jobs_asking_for_a_gpu(out: str) -> list[str]:
     return [
-        line.split("--job-name=", 1)[1].split(" ", 1)[0]
-        for line in out.strip().splitlines()
+        job_name(line) for line in out.strip().splitlines()
         if "--gpus-per-node=" in line
     ]
 
 
 def jobs_starting_mps(out: str) -> list[str]:
     return [
-        line.split("--job-name=", 1)[1].split(" ", 1)[0]
-        for line in out.strip().splitlines()
+        job_name(line) for line in out.strip().splitlines()
         if "nvidia-cuda-mps-control -d" in line
     ]
 
 
 def jobs_killed_on_invalid_dependency(out: str) -> list[str]:
     return [
-        line.split("--job-name=", 1)[1].split(" ", 1)[0]
-        for line in out.strip().splitlines()
+        job_name(line) for line in out.strip().splitlines()
         if "--kill-on-invalid-dep=yes" in line
     ]
 
@@ -693,6 +691,23 @@ def test_a_sweep_chains_a_plan_an_array_and_a_merge(cluster, repo, capsys):
     dispatch_sweep(repo, 4)
 
     assert job_names(capsys.readouterr().out) == ["plan", "sweep", "merge"]
+
+
+@pytest.mark.parametrize(
+    ("dispatch", "kind"),
+    [(lambda repo: dispatch_sweep(repo, 2), "sweep"), (dispatch_single, "single")],
+)
+def test_the_jobs_that_run_an_experiment_are_named_after_their_dispatch(
+    cluster, repo, capsys, dispatch, kind
+):
+    """Copies of one dispatch's job find each other by that name."""
+    cluster()
+
+    dispatch(repo)
+
+    out, err = capsys.readouterr()
+    runid = err.split("[toy] ", 1)[1].split(" ", 1)[0]
+    assert f"--job-name={kind}-{runid} " in out
 
 
 def test_only_the_plan_job_of_a_fresh_sweep_clears_results(cluster, repo, capsys):

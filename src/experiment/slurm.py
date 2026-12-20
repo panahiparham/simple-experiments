@@ -725,6 +725,7 @@ def _submit_sweep(  # noqa: PLR0913
     account: str,
     resources: dict[str, Any],
     *,
+    runid: str,
     rundir: str,
     run_py_rel: str,
     venv_path: str,
@@ -763,7 +764,7 @@ def _submit_sweep(  # noqa: PLR0913
     sweep_job = chain.Job(
         flags=[
             *_sbatch_flags(account, resources),
-            "--job-name=sweep",
+            f"--job-name=sweep-{runid}",
             f"--output={rundir}/logs/sweep-%A_%a.out",
             *([_CHECKPOINT_SIGNAL] if checkpoint else []),
         ],
@@ -820,6 +821,7 @@ def _submit_single(  # noqa: PLR0913
     account: str,
     resources: dict[str, Any],
     *,
+    runid: str,
     rundir: str,
     run_py_rel: str,
     venv_path: str,
@@ -830,7 +832,7 @@ def _submit_single(  # noqa: PLR0913
     start_mps = _START_MPS if _uses_mps(resources) else ""
     return {"single": _submit(cfg, _sbatch_argv(
         account, resources,
-        "--job-name=single",
+        f"--job-name=single-{runid}",
         f"--output={rundir}/logs/single-%j.out",
         wrap=start_mps + _job_command(
             rundir, run_py_rel, venv_path, "single", argv,
@@ -927,13 +929,15 @@ def dispatch(  # noqa: PLR0913
 
     if mode == "sweep":
         jobs = _submit_sweep(
-            cfg, account, resources, rundir=rundir, run_py_rel=run_py_rel,
-            venv_path=venv_path, argv=argv, links=links, dry_run=dry_run,
+            cfg, account, resources, runid=runid, rundir=rundir,
+            run_py_rel=run_py_rel, venv_path=venv_path, argv=argv, links=links,
+            dry_run=dry_run,
         )
     else:
         jobs = _submit_single(
-            cfg, account, resources, rundir=rundir, run_py_rel=run_py_rel,
-            venv_path=venv_path, argv=argv, dry_run=dry_run,
+            cfg, account, resources, runid=runid, rundir=rundir,
+            run_py_rel=run_py_rel, venv_path=venv_path, argv=argv,
+            dry_run=dry_run,
         )
 
     if dry_run:
