@@ -757,6 +757,7 @@ def dispatch(  # noqa: PLR0913
     if mode == "sweep":
         workers, rest = _num_workers(argv)
         plan_file = f"{rundir}/plan.pickle"
+        checkpoint_root = _remote_checkpoints(cfg)
         chain_file = f"{rundir}/chain.json"
         # Deciding a plan and merging sqlite parts never touch a GPU, so neither
         # job may inherit the array's. Otherwise each queues for scarce hardware
@@ -769,13 +770,15 @@ def dispatch(  # noqa: PLR0913
             cfg, cheap,
             "--job-name=plan",
             f"--output={rundir}/logs/plan-%j.out",
+            # A --fresh plan job also clears the components' checkpoints.
             wrap=_job_command(rundir, run_py_rel, venv_path, "sweep",
                               ["--write-plan", plan_file,
                                "--num-workers", str(workers), *rest],
-                              src_dirs=cfg.src_dirs),
+                              src_dirs=cfg.src_dirs,
+                              env={"EXPERIMENT_CHECKPOINTS": checkpoint_root}),
         ), dry_run=dry_run)
         env = (
-            {"EXPERIMENT_CODE": sha, "EXPERIMENT_CHECKPOINTS": _remote_checkpoints(cfg)}
+            {"EXPERIMENT_CODE": sha, "EXPERIMENT_CHECKPOINTS": checkpoint_root}
             if checkpoint
             else None
         )
