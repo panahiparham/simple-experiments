@@ -862,7 +862,7 @@ def dispatch(  # noqa: PLR0913
     })
     listed = ", ".join(f"{k} {v}" for k, v in jobs.items())
     print(f"[{label}] submitted {listed}\n"
-          f"  run.py status   watch it\n"
+          f"  run.py queue    watch it\n"
           f"  run.py sync     bring the results home", file=sys.stderr)
 
 

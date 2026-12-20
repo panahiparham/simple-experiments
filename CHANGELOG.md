@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+### Fixed
+
+- The message after a cluster dispatch names `run.py queue`, which reports the
+  dispatched jobs, instead of `run.py status`, which reads only local results.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added
