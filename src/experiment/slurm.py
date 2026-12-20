@@ -809,10 +809,8 @@ def _submit_sweep(  # noqa: PLR0913
     ), dry_run=dry_run)
     merge = _submit(cfg, chain.sbatch_argv(
         merge_job,
-        # A chain merges whatever its array finished, however the array ended.
-        f"--dependency={'afterany' if checkpoint else 'afterok'}:"
-        f"{array or '<array-id>'}",
-        "--kill-on-invalid-dep=yes",
+        # Whatever the array finished is merged, however the array ended.
+        f"--dependency=afterany:{array or '<array-id>'}",
     ), dry_run=dry_run)
     return {"plan": plan, "array": array, "merge": merge}
 

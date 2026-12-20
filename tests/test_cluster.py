@@ -774,17 +774,15 @@ def test_each_sweep_job_waits_for_the_one_before_it(cluster, repo, capsys):
 
     out = capsys.readouterr().out
     assert "afterok:<plan-id>" in out, "the array does not wait for the plan"
-    assert "afterok:<array-id>" in out, "the merge does not wait for the array"
+    assert "afterany:<array-id>" in out, "the merge does not wait for the array"
 
 
-def test_a_failed_sweep_job_cancels_the_jobs_waiting_on_it(cluster, repo, capsys):
+def test_a_failed_plan_cancels_the_array_waiting_on_it(cluster, repo, capsys):
     cluster()
 
     dispatch_sweep(repo, 4)
 
-    assert jobs_killed_on_invalid_dependency(capsys.readouterr().out) == [
-        "sweep", "merge"
-    ]
+    assert jobs_killed_on_invalid_dependency(capsys.readouterr().out) == ["sweep"]
 
 
 def test_only_the_array_job_asks_for_a_gpu(cluster, repo, capsys):
@@ -1322,11 +1320,13 @@ def test_a_sweep_without_chk_does_not_checkpoint(cluster, repo, capsys):
     assert "--checkpoint" not in out
 
 
-def test_a_checkpointed_merge_runs_however_its_array_ends(cluster, repo, capsys):
-    """Tasks killed at their time limit fail, and the merge must still run."""
+def test_a_merge_runs_however_its_array_ends(cluster, repo, capsys):
+    """Tasks that failed, or were killed at their time limit, leave the runs
+    other tasks finished to merge.
+    """
     cluster()
 
-    dispatch_checkpointed(repo)
+    dispatch_sweep(repo, 2)
 
     merge = submitted(capsys.readouterr().out)[2]
     assert "--dependency=afterany:<array-id>" in merge
@@ -1368,7 +1368,7 @@ def test_a_chain_resubmits_the_jobs_it_dispatched(cluster, repo, sbatch_calls):
         "--dependency=afterok:100", "--kill-on-invalid-dep=yes", "--array=0-1",
     )
     assert ["sbatch", *merge] == chain.sbatch_argv(
-        spec.merge, "--dependency=afterany:101", "--kill-on-invalid-dep=yes"
+        spec.merge, "--dependency=afterany:101"
     )
 
 

@@ -484,7 +484,6 @@ def test_a_resubmitted_merge_waits_for_its_array_however_it_ends(
 
     _, merge = sbatch_calls()
     assert flag(merge, "--dependency") == "afterany:100"
-    assert "--kill-on-invalid-dep=yes" in merge
     assert merge[-2:] == ["--wrap", "merge-command"]
 
 

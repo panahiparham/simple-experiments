@@ -20,6 +20,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 - **Breaking:** `account`, in `cluster.toml` and in an experiment's
   `SlurmResources`, is a list of account names, such as `["def-a"]`. A bare
   string, an empty list or a repeated name is an error.
+- A sweep's merge job runs however its array ends, so the runs that finished
+  are merged even when other tasks failed.
 
 ## [0.5.2] - 2026-12-20
 
