@@ -308,9 +308,15 @@ Both take the same keys: `time`, `cpus_per_task`, `mem`, `mem_per_cpu`,
 in `cluster.toml`, is an error. An experiment's `account` list replaces the
 cluster's.
 
-With more than one account, a dispatch runs its jobs under the one with the
-most fair share, as `sshare` reports it. When `sshare` gives no answer, the
-first account is used; an account `sshare` does not list is an error.
+With more than one account, a sweep submits a copy of its array under every
+account, and a single job a copy of itself. The first copy of a task to start
+runs it and cancels the copies still queued; a copy that starts later exits
+without working and removes its log. Each link of a `--chk` chain is raced
+the same way. `run.py queue` lists every copy, the cancelled ones included.
+
+A sweep's plan and merge jobs run under the account with the most fair share,
+as `sshare` reports it. When `sshare` gives no answer, the first account is
+used; an account `sshare` does not list is an error.
 
 ```python
 # setup_cluster.py
