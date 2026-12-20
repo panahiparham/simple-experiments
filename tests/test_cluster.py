@@ -614,6 +614,30 @@ def test_a_wip_run_is_marked_in_its_runid(cluster, repo):
     assert pushed_run(root).endswith("-wip")
 
 
+def test_the_same_working_tree_snapshots_as_the_same_commit(repo, monkeypatch):
+    """Checkpoints are kept for the commit that wrote them, so a later --chk
+    dispatch of an unchanged working tree must continue them, however much
+    time has passed.
+    """
+    (repo / "scratch.py").write_text("x = 1\n")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+    first = slurm._snapshot_worktree()
+
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-06-01T00:00:00Z")
+    again = slurm._snapshot_worktree()
+
+    assert again == first
+
+
+def test_a_changed_working_tree_snapshots_as_another_commit(repo):
+    (repo / "scratch.py").write_text("x = 1\n")
+    first = slurm._snapshot_worktree()
+
+    (repo / "scratch.py").write_text("x = 2\n")
+
+    assert slurm._snapshot_worktree() != first
+
+
 def test_a_dispatch_without_wip_refuses_a_dirty_tree(cluster, repo):
     cluster()
     (repo / "scratch.py").write_text("x = 1\n")

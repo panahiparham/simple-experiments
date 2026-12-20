@@ -364,8 +364,16 @@ def _snapshot_worktree() -> str:
     if tree_sha == head_tree.stdout.strip():
         return head
     message = f"wip snapshot of {head[:7]}"
+    # Dated like HEAD, so an unchanged tree snapshots as the same commit and a
+    # later dispatch keeps the checkpoints stamped with it.
+    date = _run(["git", "show", "-s", "--format=%cI", head], cwd=repo, check=True)
+    dated = {
+        **os.environ,
+        "GIT_AUTHOR_DATE": date.stdout.strip(),
+        "GIT_COMMITTER_DATE": date.stdout.strip(),
+    }
     commit = _run(["git", "commit-tree", tree_sha, "-p", head, "-m", message],
-                  cwd=repo, check=True)
+                  cwd=repo, env=dated, check=True)
     return commit.stdout.strip()
 
 

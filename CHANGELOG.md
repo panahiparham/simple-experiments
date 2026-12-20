@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+### Fixed
+
+- A `--wip` dispatch of an unchanged working tree snapshots as the same commit,
+  so a later `--chk` dispatch continues the checkpoints of an earlier one
+  instead of discarding them.
+
 ## [0.5.1] - 2026-12-20
 
 ### Fixed
