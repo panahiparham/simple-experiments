@@ -350,6 +350,45 @@ def test_a_resource_account_overrides_the_cluster_account(tmp_path):
     assert slurm._accounts(cfg, {"account": ["def-other"]}) == ["def-other"]
 
 
+@pytest.fixture
+def sshare(tmp_path, monkeypatch):
+    def install(body: str) -> slurm.ClusterConfig:
+        bin_dir = tmp_path / "sshare-bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "sshare"
+        fake.write_text(f"#!/bin/sh\n{body}\n")
+        fake.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("EXPERIMENT_LOCAL_MODE", "1")
+        return slurm.load_config(write_config(tmp_path, "[clusters.cedar]\n"))
+
+    return install
+
+
+def fair_shares(*rows: str) -> str:
+    return "printf '" + "\\n".join(["Account|FairShare", *rows]) + "\\n'"
+
+
+def test_the_account_with_the_most_fair_share_is_home(sshare):
+    cfg = sshare(fair_shares("def-a|0.17", "def-b|0.24", "def-c|0.23"))
+
+    assert slurm._home_account(cfg, ["def-a", "def-b", "def-c"]) == "def-b"
+
+
+@pytest.mark.parametrize(
+    "body", ["exit 1", fair_shares("def-a|0.17", "def-b|n/a")]
+)
+def test_without_usable_fair_shares_the_first_account_is_home(
+    sshare, capsys, body
+):
+    cfg = sshare(body)
+
+    home = slurm._home_account(cfg, ["def-a", "def-b"])
+
+    assert home == "def-a"
+    assert "using the first account, def-a" in capsys.readouterr().err
+
+
 def test_the_wrapped_command_comes_after_every_flag():
     argv = slurm._sbatch_argv(
         "def-default", {"time": "1:00:00"}, "--job-name=x", wrap="true"
