@@ -7,21 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
 ### Added
 
-- A dispatch runs its jobs under the listed account with the most fair share,
-  as `sshare` reports it, and names that account. It falls back to the first
-  account when `sshare` gives no answer, and refuses an account `sshare` does
-  not list.
+- With several accounts listed, a sweep submits a copy of its array, and a
+  single job a copy of itself, under every account. The first copy of a task
+  to start runs it and cancels the copies still queued; a copy that starts
+  later exits without working. Every link of a `--chk` chain is raced the same
+  way.
+- A sweep's plan and merge jobs run under the listed account with the most
+  fair share, as `sshare` reports it, or the first account when `sshare` gives
+  no answer. An account `sshare` does not list is refused.
 - `status --slurm` names every account a dispatch may run its jobs under.
-- A sweep task or single job exits without working when another copy of it
-  has started, which it records under `claims/` in the run dir. The copy that
-  starts first cancels the others.
-- A sweep submits a copy of its array, and a single job a copy of itself,
-  under every listed account, so each task runs under whichever account starts
-  it first.
-- Every link of a `--chk` chain races its arrays across the accounts, not
-  only the dispatched one.
 
 ### Changed
 
@@ -159,7 +157,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 First release: declarative sweeps, sharded runs, one SQLite results database
 per component, and a CLI shared between local and SLURM execution.
 
-[Unreleased]: https://github.com/panahiparham/simple-experiments/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/panahiparham/simple-experiments/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/panahiparham/simple-experiments/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/panahiparham/simple-experiments/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/panahiparham/simple-experiments/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/panahiparham/simple-experiments/compare/v0.4.1...v0.5.0
