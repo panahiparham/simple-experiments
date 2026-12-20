@@ -93,3 +93,52 @@ class TestDiscard:
 
         assert not (root / "toy" / "a" / FIRST.id).exists()
         assert other.is_dir()
+
+
+class TestClear:
+    @pytest.fixture
+    def two_components(self, tmp_path):
+        return Experiment(
+            name="toy",
+            components=[
+                Component(name="a", config=Cfg(), seeds=[0]),
+                Component(name="b", config=Cfg(), seeds=[0]),
+            ],
+            results_dir=tmp_path / "results",
+        )
+
+    def test_clearing_a_component_leaves_the_others(self, two_components, root):
+        """--fresh on one component starts only that component over."""
+        checkpoints.prepare(two_components, "a", FIRST)
+        kept = checkpoints.prepare(two_components, "b", FIRST)
+
+        checkpoints.clear(two_components, ["a"])
+
+        assert not (root / "toy" / "a").exists()
+        assert kept.is_dir()
+
+    def test_clearing_without_components_clears_the_experiment(
+        self, two_components, root
+    ):
+        """Components the experiment no longer declares go too."""
+        checkpoints.prepare(two_components, "a", FIRST)
+        (root / "toy" / "dropped").mkdir()
+
+        checkpoints.clear(two_components, None)
+
+        assert not (root / "toy").exists()
+
+    def test_clearing_no_components_clears_nothing(self, two_components, root):
+        kept = checkpoints.prepare(two_components, "a", FIRST)
+
+        checkpoints.clear(two_components, [])
+
+        assert kept.is_dir()
+
+    def test_clearing_outside_a_cluster_job_does_nothing(
+        self, two_components, monkeypatch
+    ):
+        """Only cluster jobs keep checkpoints, so a local --fresh has none."""
+        monkeypatch.delenv("EXPERIMENT_CHECKPOINTS", raising=False)
+
+        checkpoints.clear(two_components, None)
