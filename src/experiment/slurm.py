@@ -830,7 +830,7 @@ def _submit_sweep(  # noqa: PLR0913
             links=links,
             name=f"sweep-{runid}",
             plan=["--write-plan", plan_file, "--num-workers", str(workers), *rest],
-            sweep=sweep_jobs[account],
+            sweeps=list(sweep_jobs.values()),
             merge=merge_job,
         ))
     arrays = {

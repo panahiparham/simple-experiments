@@ -438,7 +438,9 @@ def test_an_empty_share_writes_no_part(experiment, tmp_path):
 # --- a checkpointed chain ---------------------------------------------------
 
 
-def write_chain(tmp_path: Path, links: int) -> Path:
+def write_chain(
+    tmp_path: Path, links: int, accounts: Sequence[str] = ("def-a",)
+) -> Path:
     path = tmp_path / "run" / "chain.json"
     path.parent.mkdir()
     plan = ["--write-plan", str(path.with_name("plan.pickle")), "--num-workers", "3"]
@@ -446,7 +448,10 @@ def write_chain(tmp_path: Path, links: int) -> Path:
         links=links,
         name="sweep-toy_x",
         plan=plan,
-        sweep=chain.Job(flags=[], wrap="sweep-command"),
+        sweeps=[
+            chain.Job(flags=[f"--account={account}"], wrap="sweep-command")
+            for account in accounts
+        ],
         merge=chain.Job(flags=["--job-name=merge"], wrap="merge-command"),
     )))
     return path
@@ -547,6 +552,29 @@ def test_a_chain_of_one_sweep_job_never_resubmits(experiment, tmp_path, sbatch_c
     merge_link(experiment, path)
 
     assert sbatch_calls() == []
+
+
+def test_a_link_resubmits_its_array_under_every_account(
+    experiment, tmp_path, sbatch_calls
+):
+    path = write_chain(tmp_path, links=2, accounts=("def-a", "def-b"))
+
+    merge_link(experiment, path)
+
+    first, second, merge = sbatch_calls()
+    assert (flag(first, "--account"), flag(second, "--account")) == ("def-a", "def-b")
+    assert flag(merge, "--dependency") == "afterany:100:101"
+
+
+def test_a_link_under_several_accounts_counts_once(
+    experiment, tmp_path, sbatch_calls
+):
+    path = write_chain(tmp_path, links=3, accounts=("def-a", "def-b", "def-c"))
+
+    merge_link(experiment, path)
+    merge_link(experiment, path)
+
+    assert len(sbatch_calls()) == 8, "the third link was not submitted"
 
 
 def test_a_merge_job_logs_the_jobs_it_submits(experiment, tmp_path, sbatch_calls):

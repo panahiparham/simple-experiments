@@ -20,6 +20,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 - A sweep submits a copy of its array, and a single job a copy of itself,
   under every listed account, so each task runs under whichever account starts
   it first.
+- Every link of a `--chk` chain races its arrays across the accounts, not
+  only the dispatched one.
 
 ### Changed
 
