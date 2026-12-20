@@ -389,6 +389,13 @@ def test_without_usable_fair_shares_the_first_account_is_home(
     assert "using the first account, def-a" in capsys.readouterr().err
 
 
+def test_an_account_sshare_does_not_list_is_refused(sshare):
+    cfg = sshare(fair_shares("def-a|0.17"))
+
+    with pytest.raises(SystemExit, match=r"no fair share for account\(s\) \['def-b'\]"):
+        slurm._home_account(cfg, ["def-a", "def-b"])
+
+
 def test_the_wrapped_command_comes_after_every_flag():
     argv = slurm._sbatch_argv(
         "def-default", {"time": "1:00:00"}, "--job-name=x", wrap="true"
