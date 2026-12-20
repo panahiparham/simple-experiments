@@ -552,6 +552,36 @@ def _accounts(cfg: ClusterConfig, resources: dict[str, Any]) -> list[str]:
     return cfg.account
 
 
+_FAIR_SHARE_HEADER = "Account|FairShare"
+
+
+def _home_account(cfg: ClusterConfig, accounts: list[str]) -> str:
+    """The account Slurm gives the most fair share, which jobs that are not
+    raced run under. The first account stands in when sshare has no answer.
+    """
+    if len(accounts) == 1:
+        return accounts[0]
+    out = _ssh(cfg, f"sshare -U -l -A {shlex.quote(','.join(accounts))} -P "
+                    "-o Account,FairShare", check=False)
+    lines = out.strip().splitlines()
+    shares = {}
+    for line in lines[1:]:
+        account, _, share = line.strip().partition("|")
+        shares[account] = share
+    missing = [account for account in accounts if account not in shares]
+    if lines[:1] == [_FAIR_SHARE_HEADER] and missing:
+        raise SystemExit(
+            f"sshare on {cfg.host} lists no fair share for account(s) {missing}; "
+            "is each one an account you can submit under?"
+        )
+    try:
+        return max(accounts, key=lambda account: float(shares[account]))
+    except (KeyError, ValueError):
+        print(f"sshare gave no fair shares on {cfg.host}; using the first "
+              f"account, {accounts[0]}", file=sys.stderr)
+        return accounts[0]
+
+
 def _sbatch_flags(account: str, resources: dict[str, Any]) -> list[str]:
     """The account and resource flags a job is submitted with, and its tag."""
     tag = [f"--comment={resources['comment']}"] if "comment" in resources else []
@@ -861,7 +891,7 @@ def dispatch(  # noqa: PLR0913
     resources = {
         **resources_for(cfg, experiment), "comment": _tag(label, components)
     }
-    account = _accounts(cfg, resources)[0]
+    account = _home_account(cfg, _accounts(cfg, resources))
     venv = venv_name(resources)
     sha = _snapshot_worktree() if wip else _require_clean_tree()
     runid = f"{label}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{sha[:7]}"
@@ -871,7 +901,8 @@ def dispatch(  # noqa: PLR0913
     run_py_rel = run_py.resolve().relative_to(repo).as_posix()
     exp_reldir = run_py.resolve().parent.relative_to(repo).as_posix()
 
-    print(f"[{label}] {runid} (sha {sha[:7]}, {venv} venv)", file=sys.stderr)
+    print(f"[{label}] {runid} (sha {sha[:7]}, {venv} venv, account {account})",
+          file=sys.stderr)
     root = _remote_root(cfg)
     _push(cfg, sha, f"refs/gsp/runs/{runid}")
 

@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+### Added
+
+- A dispatch runs its jobs under the listed account with the most fair share,
+  as `sshare` reports it, and names that account. It falls back to the first
+  account when `sshare` gives no answer, and refuses an account `sshare` does
+  not list.
+
 ### Changed
 
 - **Breaking:** `account`, in `cluster.toml` and in an experiment's
