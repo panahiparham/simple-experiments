@@ -1696,3 +1696,38 @@ def test_the_first_copy_of_a_single_job_cancels_the_others(tmp_path, queue):
     subprocess.run(["sh", "-c", script], env=env, check=True)
 
     assert cancelled.read_text().split() == ["556"]
+
+
+def flag(call: list[str], name: str) -> str:
+    return next(arg.split("=", 1)[1] for arg in call if arg.startswith(f"{name}="))
+
+
+def dispatch_raced_sweep(repo: Path) -> None:
+    slurm.dispatch(
+        experiment=experiment_at(
+            repo / "results", SlurmResources(account=["def-a", "def-b"])
+        ),
+        run_py=repo / "run.py",
+        mode="sweep",
+        argv=["--num-workers", "2"],
+    )
+
+
+def test_a_sweep_submits_its_array_under_every_account(cluster, repo, sbatch_calls):
+    cluster()
+
+    dispatch_raced_sweep(repo)
+
+    _, first, second, _ = sbatch_calls()
+    assert (flag(first, "--account"), flag(second, "--account")) == ("def-a", "def-b")
+    assert flag(first, "--job-name") == flag(second, "--job-name")
+    assert first[-1] == second[-1]
+
+
+def test_a_raced_sweep_merges_once_every_array_ends(cluster, repo, sbatch_calls):
+    cluster()
+
+    dispatch_raced_sweep(repo)
+
+    *_, merge = sbatch_calls()
+    assert flag(merge, "--dependency") == "afterany:101:102"
