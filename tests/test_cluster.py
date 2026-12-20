@@ -1659,3 +1659,40 @@ def test_a_copy_of_another_task_still_runs(tmp_path):
     start_copy(tmp_path, "100", "3")
 
     assert start_copy(tmp_path, "101", "4") == "ran\n"
+
+
+@pytest.fixture
+def queue(tmp_path, monkeypatch):
+    def install(*queued: str) -> Path:
+        bin_dir = tmp_path / "queue-bin"
+        bin_dir.mkdir()
+        cancelled = tmp_path / "cancelled"
+        listed = " ".join(queued)
+        (bin_dir / "squeue").write_text(f"#!/bin/sh\nprintf '%s\\n' {listed}\n")
+        (bin_dir / "scancel").write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$@" >> {cancelled}\n'
+        )
+        for fake in bin_dir.iterdir():
+            fake.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        return cancelled
+
+    return install
+
+
+def test_the_first_copy_of_a_task_cancels_the_others(tmp_path, queue):
+    cancelled = queue("100_3", "101_3", "102_3", "101_4")
+
+    start_copy(tmp_path / "run", "100", "3")
+
+    assert cancelled.read_text().split() == ["101_3", "102_3"]
+
+
+def test_the_first_copy_of_a_single_job_cancels_the_others(tmp_path, queue):
+    cancelled = queue("555", "556")
+    env = {**os.environ, "SLURM_JOB_NAME": "single-toy_x", "SLURM_JOB_ID": "555"}
+    script = slurm._claim(str(tmp_path), 'single-"$SLURM_JOB_ID".out') + "true"
+
+    subprocess.run(["sh", "-c", script], env=env, check=True)
+
+    assert cancelled.read_text().split() == ["556"]
