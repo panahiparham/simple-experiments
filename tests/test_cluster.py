@@ -319,6 +319,29 @@ def test_a_job_with_no_account_anywhere_is_refused(tmp_path):
         slurm._accounts(cfg, {})
 
 
+MALFORMED_ACCOUNTS = ['"def-a"', "[]", '["def-a", "def-a"]', '["def-a", 1]', '[""]']
+
+
+@pytest.mark.parametrize("accounts", MALFORMED_ACCOUNTS)
+def test_a_cluster_with_a_malformed_account_list_is_refused(tmp_path, accounts):
+    config = write_config(tmp_path, f"[clusters.cedar]\naccount = {accounts}\n")
+
+    with pytest.raises(SystemExit, match=r"account in \[clusters.cedar\]"):
+        slurm.load_config(config)
+
+
+@pytest.mark.parametrize("accounts", ["def-a", [], ["def-a", "def-a"]])
+def test_an_experiment_with_a_malformed_account_list_is_refused(
+    tmp_path, accounts
+):
+    cfg = slurm.load_config(
+        write_config(tmp_path, '[clusters.cedar]\naccount = ["def-a"]\n')
+    )
+
+    with pytest.raises(SystemExit, match="account in the experiment's slurm"):
+        slurm._accounts(cfg, {"account": accounts})
+
+
 def test_a_resource_account_overrides_the_cluster_account(tmp_path):
     cfg = slurm.load_config(
         write_config(tmp_path, '[clusters.cedar]\naccount = ["def-default"]\n')
