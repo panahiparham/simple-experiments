@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+### Fixed
+
+- The first copy of a task to start cancels only the copies still queued. A
+  copy cancelled just after starting kept a log that `logs --task` could show
+  in place of the task's own.
+
 ## [0.6.0] - 2026-12-20
 
 ### Added
