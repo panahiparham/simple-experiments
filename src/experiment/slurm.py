@@ -95,7 +95,7 @@ class ClusterConfig:
     host: str
     user: str
     root: str
-    account: str
+    account: list[str]
     checkpoints: str
     project: str
     src_dirs: list[str]
@@ -190,7 +190,10 @@ def load_config(
         host=table.get("host", ""),
         user=table.get("user", ""),
         root=root,
-        account=table.get("account", ""),
+        account=(
+            _checked_accounts(table["account"], f"[clusters.{name}] of {path}")
+            if "account" in table else []
+        ),
         checkpoints=table.get("checkpoints", ""),
         project=data.get("project", {}).get("name") or Path(root).name,
         src_dirs=data.get("project", {}).get("src_dirs", ["src"]),
@@ -470,6 +473,29 @@ _CHECKPOINT_MARGIN_SECONDS = 15 * 60
 _CHECKPOINT_SIGNAL = f"--signal=B:USR1@{_CHECKPOINT_MARGIN_SECONDS}"
 
 
+def _claim(rundir: str, log: str) -> str:
+    """The shell a job runs first, so that of its copies under other accounts
+    only the first to start works on its task. A later copy exits cleanly, and
+    removes its log so the task keeps one. mkdir is atomic on a shared
+    filesystem, so two copies starting together cannot both win. The winner
+    cancels the copies still queued, freeing their place in the queue.
+    """
+    claims = f"{shlex.quote(rundir)}/claims/\"$SLURM_JOB_NAME\""
+    # squeue shows an array task as <array>_<task> and a plain job as its id.
+    task = "${SLURM_ARRAY_TASK_ID:+_$SLURM_ARRAY_TASK_ID}"
+    me = f'"${{SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}}{task}"'
+    siblings = (
+        'squeue -r -h -u "$USER" --name="$SLURM_JOB_NAME" -o %i'
+        f' | grep -x "[0-9]*{task}" | grep -vx {me}'
+    )
+    return (
+        f"mkdir -p {claims} && "
+        f'{{ mkdir {claims}/"${{SLURM_ARRAY_TASK_ID:-0}}" 2>/dev/null || '
+        f"{{ rm -f {shlex.quote(rundir)}/logs/{log}; exit 0; }}; }} && "
+        f"{{ {siblings} | xargs -r scancel; true; }} && "
+    )
+
+
 def _uses_mps(resources: dict[str, Any]) -> bool:
     """Whether a job starts an MPS server, which only a GPU job can use."""
     return bool(resources.get("mps")) and int(resources.get("gpus", 0)) > 0
@@ -524,23 +550,72 @@ def resource_flags(resources: dict) -> list[str]:
     return flags
 
 
-def _sbatch_flags(cfg: ClusterConfig, resources: dict[str, Any]) -> list[str]:
-    """The account and resource flags a job is submitted with, and its tag."""
-    account = resources.get("account", cfg.account)
-    if not account:
+def _checked_accounts(accounts: object, source: str) -> list[str]:
+    """``accounts``, refused unless it is a list of distinct account names."""
+    names = accounts if isinstance(accounts, list) else []
+    if not names or len(set(names)) != len(names) or not all(
+        isinstance(name, str) and name for name in names
+    ):
+        raise SystemExit(
+            f"account in {source} must be a list of distinct account names, "
+            f'like ["def-a"]; got {accounts!r}'
+        )
+    return [str(name) for name in names]
+
+
+def _accounts(cfg: ClusterConfig, resources: dict[str, Any]) -> list[str]:
+    """The accounts a job may run under: its own, else the cluster's."""
+    if "account" in resources:
+        return _checked_accounts(resources["account"], "the experiment's slurm")
+    if not cfg.account:
         raise SystemExit(
             f"no Slurm account set in {cfg.path} - setup_cluster.py reports the "
             "candidates it finds on the cluster"
         )
+    return cfg.account
+
+
+_FAIR_SHARE_HEADER = "Account|FairShare"
+
+
+def _home_account(cfg: ClusterConfig, accounts: list[str]) -> str:
+    """The account Slurm gives the most fair share, which jobs that are not
+    raced run under. The first account stands in when sshare has no answer.
+    """
+    if len(accounts) == 1:
+        return accounts[0]
+    out = _ssh(cfg, f"sshare -U -l -A {shlex.quote(','.join(accounts))} -P "
+                    "-o Account,FairShare", check=False)
+    lines = out.strip().splitlines()
+    shares = {}
+    for line in lines[1:]:
+        account, _, share = line.strip().partition("|")
+        shares[account] = share
+    missing = [account for account in accounts if account not in shares]
+    if lines[:1] == [_FAIR_SHARE_HEADER] and missing:
+        raise SystemExit(
+            f"sshare on {cfg.host} lists no fair share for account(s) {missing}; "
+            "is each one an account you can submit under?"
+        )
+    try:
+        return max(accounts, key=lambda account: float(shares[account]))
+    except (KeyError, ValueError):
+        print(f"sshare gave no fair shares on {cfg.host}; using the first "
+              f"account, {accounts[0]}", file=sys.stderr)
+        return accounts[0]
+
+
+def _sbatch_flags(account: str, resources: dict[str, Any]) -> list[str]:
+    """The account and resource flags a job is submitted with, and its tag."""
     tag = [f"--comment={resources['comment']}"] if "comment" in resources else []
     return [f"--account={account}", *resource_flags(resources), *tag]
 
 
 def _sbatch_argv(
-    cfg: ClusterConfig, resources: dict, *extra: str, wrap: str
+    account: str, resources: dict, *extra: str, wrap: str
 ) -> list[str]:
     """One sbatch command line. ``--parsable`` prints the job id and nothing else."""
-    argv = ["sbatch", "--parsable", *_sbatch_flags(cfg, resources)]
+    argv = ["sbatch", "--parsable", *_sbatch_flags(account, resources)]
     return [*argv, *extra, "--wrap", wrap]
 
 
@@ -668,6 +743,146 @@ def _job_ids(cfg: ClusterConfig, state: dict) -> str:
 # --- public API --------------------------------------------------------------------
 
 
+def _submit_sweep(  # noqa: PLR0913
+    cfg: ClusterConfig,
+    account: str,
+    resources: dict[str, Any],
+    *,
+    accounts: list[str],
+    runid: str,
+    rundir: str,
+    run_py_rel: str,
+    venv_path: str,
+    argv: list[str],
+    links: int,
+    dry_run: bool,
+) -> dict[str, str]:
+    """Submit a sweep's plan, an array under each of ``accounts`` and a merge,
+    with the plan and merge under ``account``; returns their ids.
+    """
+    start_mps = _START_MPS if _uses_mps(resources) else ""
+    checkpoint = links > 1
+    workers, rest = _num_workers(argv)
+    plan_file = f"{rundir}/plan.pickle"
+    checkpoint_root = _remote_checkpoints(cfg)
+    chain_file = f"{rundir}/chain.json"
+    # Deciding a plan and merging sqlite parts never touch a GPU, so neither
+    # job may inherit the array's. Otherwise each queues for scarce hardware
+    # it cannot use, with the array waiting behind the first of them.
+    cheap = {**resources, "gpus": 0}
+    # One job decides the plan, so every task works from the same one. Tasks
+    # deciding it for themselves would each see whatever happened to be
+    # stored when they started, and could disagree about who runs what.
+    plan = _submit(cfg, _sbatch_argv(
+        account, cheap,
+        "--job-name=plan",
+        f"--output={rundir}/logs/plan-%j.out",
+        # A --fresh plan job also clears the components' checkpoints.
+        wrap=_job_command(rundir, run_py_rel, venv_path, "sweep",
+                          ["--write-plan", plan_file,
+                           "--num-workers", str(workers), *rest],
+                          src_dirs=cfg.src_dirs,
+                          env={"EXPERIMENT_CHECKPOINTS": checkpoint_root}),
+    ), dry_run=dry_run)
+    env = {"EXPERIMENT_CHECKPOINTS": checkpoint_root} if checkpoint else None
+    # The filters and overrides in `rest` are baked into the plan already, so
+    # a task needs nothing beyond its own index.
+    sweep_wrap = _claim(
+        rundir, 'sweep-"${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}".out'
+    ) + start_mps + _job_command(
+        rundir, run_py_rel, venv_path, "sweep",
+        [
+            "--plan", plan_file, "--worker-index", _TASK_ID,
+            *(["--checkpoint"] if checkpoint else []),
+        ],
+        src_dirs=cfg.src_dirs, env=env, replace_shell=checkpoint,
+    )
+    sweep_jobs = {
+        sweep_account: chain.Job(
+            flags=[
+                *_sbatch_flags(sweep_account, resources),
+                f"--output={rundir}/logs/sweep-%A_%a.out",
+                *([_CHECKPOINT_SIGNAL] if checkpoint else []),
+            ],
+            wrap=sweep_wrap,
+        )
+        for sweep_account in accounts
+    }
+    merge_job = chain.Job(
+        flags=[
+            *_sbatch_flags(account, cheap),
+            "--job-name=merge",
+            f"--output={rundir}/logs/merge-%j.out",
+        ],
+        # Only the components this sweep planned, so it never merges
+        # another sweep's parts while that sweep is still writing them.
+        wrap=_job_command(
+            rundir, run_py_rel, venv_path, "sweep",
+            [
+                "--merge-only", *_component_args(rest),
+                *(["--chain", chain_file] if checkpoint else []),
+            ],
+            src_dirs=cfg.src_dirs,
+        ),
+    )
+    if checkpoint:
+        _write_chain(cfg, chain_file, chain.Chain(
+            links=links,
+            name=f"sweep-{runid}",
+            plan=["--write-plan", plan_file, "--num-workers", str(workers), *rest],
+            sweeps=list(sweep_jobs.values()),
+            merge=merge_job,
+        ))
+    arrays = {
+        f"array:{sweep_account}": _submit(cfg, chain.sbatch_argv(
+            job,
+            f"--job-name=sweep-{runid}",
+            f"--dependency=afterok:{plan or '<plan-id>'}",
+            # Slurm otherwise leaves a job whose dependency failed pending forever.
+            "--kill-on-invalid-dep=yes",
+            f"--array=0-{workers - 1}",
+        ), dry_run=dry_run)
+        for sweep_account, job in sweep_jobs.items()
+    }
+    merge = _submit(cfg, chain.sbatch_argv(
+        merge_job,
+        # Whatever the arrays finished is merged, however each ended.
+        "--dependency=afterany:"
+        + ":".join(array or "<array-id>" for array in arrays.values()),
+    ), dry_run=dry_run)
+    return {"plan": plan, **arrays, "merge": merge}
+
+
+def _submit_single(  # noqa: PLR0913
+    cfg: ClusterConfig,
+    resources: dict[str, Any],
+    *,
+    accounts: list[str],
+    runid: str,
+    rundir: str,
+    run_py_rel: str,
+    venv_path: str,
+    argv: list[str],
+    dry_run: bool,
+) -> dict[str, str]:
+    """Submit a copy of a single job under each of ``accounts``; returns their
+    ids.
+    """
+    start_mps = _START_MPS if _uses_mps(resources) else ""
+    wrap = _claim(rundir, 'single-"$SLURM_JOB_ID".out') + start_mps + _job_command(
+        rundir, run_py_rel, venv_path, "single", argv, src_dirs=cfg.src_dirs,
+    )
+    return {
+        f"single:{account}": _submit(cfg, _sbatch_argv(
+            account, resources,
+            f"--job-name=single-{runid}",
+            f"--output={rundir}/logs/single-%j.out",
+            wrap=wrap,
+        ), dry_run=dry_run)
+        for account in accounts
+    }
+
+
 def dispatch(  # noqa: PLR0913
     *,
     experiment: Experiment,
@@ -718,6 +933,8 @@ def dispatch(  # noqa: PLR0913
     resources = {
         **resources_for(cfg, experiment), "comment": _tag(label, components)
     }
+    accounts = _accounts(cfg, resources)
+    account = _home_account(cfg, accounts)
     venv = venv_name(resources)
     sha = _snapshot_worktree() if wip else _require_clean_tree()
     runid = f"{label}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}_{sha[:7]}"
@@ -727,7 +944,8 @@ def dispatch(  # noqa: PLR0913
     run_py_rel = run_py.resolve().relative_to(repo).as_posix()
     exp_reldir = run_py.resolve().parent.relative_to(repo).as_posix()
 
-    print(f"[{label}] {runid} (sha {sha[:7]}, {venv} venv)", file=sys.stderr)
+    print(f"[{label}] {runid} (sha {sha[:7]}, {venv} venv, account {account})",
+          file=sys.stderr)
     root = _remote_root(cfg)
     _push(cfg, sha, f"refs/gsp/runs/{runid}")
 
@@ -752,99 +970,18 @@ def dispatch(  # noqa: PLR0913
     if not venv_path:
         raise SystemExit("build_env.sh did not report a venv")
 
-    start_mps = _START_MPS if _uses_mps(resources) else ""
-    checkpoint = links > 1
     if mode == "sweep":
-        workers, rest = _num_workers(argv)
-        plan_file = f"{rundir}/plan.pickle"
-        checkpoint_root = _remote_checkpoints(cfg)
-        chain_file = f"{rundir}/chain.json"
-        # Deciding a plan and merging sqlite parts never touch a GPU, so neither
-        # job may inherit the array's. Otherwise each queues for scarce hardware
-        # it cannot use, with the array waiting behind the first of them.
-        cheap = {**resources, "gpus": 0}
-        # One job decides the plan, so every task works from the same one. Tasks
-        # deciding it for themselves would each see whatever happened to be
-        # stored when they started, and could disagree about who runs what.
-        plan = _submit(cfg, _sbatch_argv(
-            cfg, cheap,
-            "--job-name=plan",
-            f"--output={rundir}/logs/plan-%j.out",
-            # A --fresh plan job also clears the components' checkpoints.
-            wrap=_job_command(rundir, run_py_rel, venv_path, "sweep",
-                              ["--write-plan", plan_file,
-                               "--num-workers", str(workers), *rest],
-                              src_dirs=cfg.src_dirs,
-                              env={"EXPERIMENT_CHECKPOINTS": checkpoint_root}),
-        ), dry_run=dry_run)
-        env = {"EXPERIMENT_CHECKPOINTS": checkpoint_root} if checkpoint else None
-        # The filters and overrides in `rest` are baked into the plan already, so
-        # a task needs nothing beyond its own index.
-        sweep_job = chain.Job(
-            flags=[
-                *_sbatch_flags(cfg, resources),
-                "--job-name=sweep",
-                f"--output={rundir}/logs/sweep-%A_%a.out",
-                *([_CHECKPOINT_SIGNAL] if checkpoint else []),
-            ],
-            wrap=start_mps + _job_command(
-                rundir, run_py_rel, venv_path, "sweep",
-                [
-                    "--plan", plan_file, "--worker-index", _TASK_ID,
-                    *(["--checkpoint"] if checkpoint else []),
-                ],
-                src_dirs=cfg.src_dirs, env=env, replace_shell=checkpoint,
-            ),
+        jobs = _submit_sweep(
+            cfg, account, resources, accounts=accounts, runid=runid, rundir=rundir,
+            run_py_rel=run_py_rel, venv_path=venv_path, argv=argv, links=links,
+            dry_run=dry_run,
         )
-        merge_job = chain.Job(
-            flags=[
-                *_sbatch_flags(cfg, cheap),
-                "--job-name=merge",
-                f"--output={rundir}/logs/merge-%j.out",
-            ],
-            # Only the components this sweep planned, so it never merges
-            # another sweep's parts while that sweep is still writing them.
-            wrap=_job_command(
-                rundir, run_py_rel, venv_path, "sweep",
-                [
-                    "--merge-only", *_component_args(rest),
-                    *(["--chain", chain_file] if checkpoint else []),
-                ],
-                src_dirs=cfg.src_dirs,
-            ),
-        )
-        if checkpoint:
-            _write_chain(cfg, chain_file, chain.Chain(
-                links=links,
-                plan=["--write-plan", plan_file, "--num-workers", str(workers), *rest],
-                sweep=sweep_job,
-                merge=merge_job,
-            ))
-        array = _submit(cfg, chain.sbatch_argv(
-            sweep_job,
-            f"--dependency=afterok:{plan or '<plan-id>'}",
-            # Slurm otherwise leaves a job whose dependency failed pending forever.
-            "--kill-on-invalid-dep=yes",
-            f"--array=0-{workers - 1}",
-        ), dry_run=dry_run)
-        merge = _submit(cfg, chain.sbatch_argv(
-            merge_job,
-            # A chain merges whatever its array finished, however the array ended.
-            f"--dependency={'afterany' if checkpoint else 'afterok'}:"
-            f"{array or '<array-id>'}",
-            "--kill-on-invalid-dep=yes",
-        ), dry_run=dry_run)
-        jobs = {"plan": plan, "array": array, "merge": merge}
     else:
-        jobs = {"single": _submit(cfg, _sbatch_argv(
-            cfg, resources,
-            "--job-name=single",
-            f"--output={rundir}/logs/single-%j.out",
-            wrap=start_mps + _job_command(
-                rundir, run_py_rel, venv_path, "single", argv,
-                src_dirs=cfg.src_dirs,
-            ),
-        ), dry_run=dry_run)}
+        jobs = _submit_single(
+            cfg, resources, accounts=accounts, runid=runid, rundir=rundir,
+            run_py_rel=run_py_rel, venv_path=venv_path, argv=argv,
+            dry_run=dry_run,
+        )
 
     if dry_run:
         _ssh(cfg, f"rm -rf {shlex.quote(rundir)}")
@@ -1057,8 +1194,10 @@ def report_resources(
     cfg = load_config(config_path, cluster)
     resources = resources_for(cfg, experiment)
     mps = ", mps" if _uses_mps(resources) else ""
-    flags = " ".join(_sbatch_flags(cfg, resources))
-    print(f"[{experiment.name}] {venv_name(resources)} venv{mps}: {flags}")
+    accounts = " or ".join(_accounts(cfg, resources))
+    flags = "".join(f" {flag}" for flag in resource_flags(resources))
+    print(f"[{experiment.name}] {venv_name(resources)} venv{mps}, "
+          f"account {accounts}:{flags}")
 
 
 def status(*, label: str, config_path: str | Path | None = None) -> None:

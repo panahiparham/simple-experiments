@@ -130,6 +130,6 @@ def test_an_unknown_slurm_key_is_rejected():
 
 
 def test_known_slurm_keys_are_kept():
-    slurm = SlurmResources(time="1:00:00", gpus=1, mps=True, account="def-a")
+    slurm = SlurmResources(time="1:00:00", gpus=1, mps=True, account=["def-a"])
 
     assert slurm_experiment(slurm).slurm == slurm

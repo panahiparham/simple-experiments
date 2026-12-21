@@ -438,14 +438,20 @@ def test_an_empty_share_writes_no_part(experiment, tmp_path):
 # --- a checkpointed chain ---------------------------------------------------
 
 
-def write_chain(tmp_path: Path, links: int) -> Path:
+def write_chain(
+    tmp_path: Path, links: int, accounts: Sequence[str] = ("def-a",)
+) -> Path:
     path = tmp_path / "run" / "chain.json"
     path.parent.mkdir()
     plan = ["--write-plan", str(path.with_name("plan.pickle")), "--num-workers", "3"]
     path.write_text(chain.dumps(chain.Chain(
         links=links,
+        name="sweep-toy_x",
         plan=plan,
-        sweep=chain.Job(flags=["--job-name=sweep"], wrap="sweep-command"),
+        sweeps=[
+            chain.Job(flags=[f"--account={account}"], wrap="sweep-command")
+            for account in accounts
+        ],
         merge=chain.Job(flags=["--job-name=merge"], wrap="merge-command"),
     )))
     return path
@@ -474,6 +480,20 @@ def test_a_merge_job_resubmits_the_workers_with_runs_left(
     assert sweep[-2:] == ["--wrap", "sweep-command"]
 
 
+def test_each_resubmitted_array_is_named_after_its_link(
+    experiment, tmp_path, sbatch_calls
+):
+    """A link's tasks claim their runs under that name, apart from other links'."""
+    path = write_chain(tmp_path, links=3)
+
+    merge_link(experiment, path)
+    merge_link(experiment, path)
+
+    second, _, third, _ = sbatch_calls()
+    assert flag(second, "--job-name") == "sweep-toy_x-2"
+    assert flag(third, "--job-name") == "sweep-toy_x-3"
+
+
 def test_a_resubmitted_merge_waits_for_its_array_however_it_ends(
     experiment, tmp_path, sbatch_calls
 ):
@@ -484,7 +504,6 @@ def test_a_resubmitted_merge_waits_for_its_array_however_it_ends(
 
     _, merge = sbatch_calls()
     assert flag(merge, "--dependency") == "afterany:100"
-    assert "--kill-on-invalid-dep=yes" in merge
     assert merge[-2:] == ["--wrap", "merge-command"]
 
 
@@ -533,6 +552,29 @@ def test_a_chain_of_one_sweep_job_never_resubmits(experiment, tmp_path, sbatch_c
     merge_link(experiment, path)
 
     assert sbatch_calls() == []
+
+
+def test_a_link_resubmits_its_array_under_every_account(
+    experiment, tmp_path, sbatch_calls
+):
+    path = write_chain(tmp_path, links=2, accounts=("def-a", "def-b"))
+
+    merge_link(experiment, path)
+
+    first, second, merge = sbatch_calls()
+    assert (flag(first, "--account"), flag(second, "--account")) == ("def-a", "def-b")
+    assert flag(merge, "--dependency") == "afterany:100:101"
+
+
+def test_a_link_under_several_accounts_counts_once(
+    experiment, tmp_path, sbatch_calls
+):
+    path = write_chain(tmp_path, links=3, accounts=("def-a", "def-b", "def-c"))
+
+    merge_link(experiment, path)
+    merge_link(experiment, path)
+
+    assert len(sbatch_calls()) == 8, "the third link was not submitted"
 
 
 def test_a_merge_job_logs_the_jobs_it_submits(experiment, tmp_path, sbatch_calls):
@@ -599,12 +641,12 @@ def test_status_with_slurm_reports_what_a_dispatch_would_request(
     )
 
     resources = slurm_status(experiment, tmp_path, capsys, (
-        '[clusters.cedar]\naccount = "def-a"\n'
+        '[clusters.cedar]\naccount = ["def-a"]\n'
         '[slurm]\ntime = "1:00:00"\nmem_per_cpu = "4G"\n'
     ))
 
     assert resources == (
-        "[toy] gpu venv, mps: --account=def-a --time=9:00:00 "
+        "[toy] gpu venv, mps, account def-a: --time=9:00:00 "
         "--mem-per-cpu=4G --gpus-per-node=1"
     )
 
@@ -613,10 +655,20 @@ def test_status_with_slurm_reports_no_mps_for_a_cpu_job(
     experiment, tmp_path, capsys
 ):
     resources = slurm_status(experiment, tmp_path, capsys, (
-        '[clusters.cedar]\naccount = "def-a"\n[slurm]\nmps = true\n'
+        '[clusters.cedar]\naccount = ["def-a"]\n[slurm]\nmps = true\n'
     ))
 
-    assert resources == "[toy] cpu venv: --account=def-a"
+    assert resources == "[toy] cpu venv, account def-a:"
+
+
+def test_status_with_slurm_reports_every_account_a_dispatch_may_use(
+    experiment, tmp_path, capsys
+):
+    resources = slurm_status(experiment, tmp_path, capsys, (
+        '[clusters.cedar]\naccount = ["def-a", "def-b"]\n'
+    ))
+
+    assert resources == "[toy] cpu venv, account def-a or def-b:"
 
 
 def test_status_with_slurm_needs_an_account(experiment, tmp_path, capsys):
@@ -629,8 +681,8 @@ def test_status_with_slurm_needs_an_account(experiment, tmp_path, capsys):
 
 TWO_ACCOUNTS = (
     'default = "cedar"\n'
-    '[clusters.cedar]\naccount = "def-a"\n'
-    '[clusters.fir]\naccount = "def-b"\n'
+    '[clusters.cedar]\naccount = ["def-a"]\n'
+    '[clusters.fir]\naccount = ["def-b"]\n'
 )
 
 
@@ -639,7 +691,7 @@ def test_status_with_slurm_reports_the_default_clusters_account(
 ):
     resources = slurm_status(experiment, tmp_path, capsys, TWO_ACCOUNTS)
 
-    assert resources == "[toy] cpu venv: --account=def-a"
+    assert resources == "[toy] cpu venv, account def-a:"
 
 
 @pytest.mark.parametrize("flags", [["--cluster", "fir"], ["--cluster=fir"]])
@@ -648,7 +700,7 @@ def test_status_with_slurm_reports_the_named_clusters_account(
 ):
     resources = slurm_status(experiment, tmp_path, capsys, TWO_ACCOUNTS, flags)
 
-    assert resources == "[toy] cpu venv: --account=def-b"
+    assert resources == "[toy] cpu venv, account def-b:"
 
 
 def test_status_with_slurm_reports_the_experiments_clusters_account(
@@ -658,7 +710,7 @@ def test_status_with_slurm_reports_the_experiments_clusters_account(
 
     resources = slurm_status(experiment, tmp_path, capsys, TWO_ACCOUNTS)
 
-    assert resources == "[toy] cpu venv: --account=def-b"
+    assert resources == "[toy] cpu venv, account def-b:"
 
 
 def test_a_cluster_flag_overrides_the_experiments_cluster(
@@ -670,7 +722,7 @@ def test_a_cluster_flag_overrides_the_experiments_cluster(
         experiment, tmp_path, capsys, TWO_ACCOUNTS, ["--cluster", "cedar"]
     )
 
-    assert resources == "[toy] cpu venv: --account=def-a"
+    assert resources == "[toy] cpu venv, account def-a:"
 
 
 def test_a_cluster_flag_without_a_name_is_refused(experiment):

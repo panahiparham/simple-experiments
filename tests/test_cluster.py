@@ -37,7 +37,7 @@ def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
 def repo(tmp_path, monkeypatch) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    write_config(root, '[clusters.cedar]\nhost = "cedar"\naccount = "def-a"\n')
+    write_config(root, '[clusters.cedar]\nhost = "cedar"\naccount = ["def-a"]\n')
     (root / "uv.lock").write_text("version = 1\n")
     git(root, "init", "-q")
     git(root, "config", "user.email", "test@example.com")
@@ -61,7 +61,7 @@ def cluster(repo, monkeypatch):
         root = repo.parent / "cluster"
         write_config(
             repo,
-            f'[clusters.cedar]\nhost = "cedar"\nroot = "{root}"\naccount = "def-a"\n'
+            f'[clusters.cedar]\nhost = "cedar"\nroot = "{root}"\naccount = ["def-a"]\n'
             '\n[project]\nname = "toy"\nsrc_dirs = ["src"]\n'
             f'\n[slurm]\ntime = "0:10:00"\ncpus_per_task = 2\ngpus = {gpus}\n'
             f"mps = {str(mps).lower()}\n"
@@ -107,33 +107,31 @@ def dispatch_sweep(repo: Path, workers: int) -> None:
     )
 
 
+def job_name(line: str) -> str:
+    return line.split("--job-name=", 1)[1].split(" ", 1)[0].split("-", 1)[0]
+
+
 def job_names(out: str) -> list[str]:
-    return [
-        line.split("--job-name=", 1)[1].split(" ", 1)[0]
-        for line in out.strip().splitlines()
-    ]
+    return [job_name(line) for line in out.strip().splitlines()]
 
 
 def jobs_asking_for_a_gpu(out: str) -> list[str]:
     return [
-        line.split("--job-name=", 1)[1].split(" ", 1)[0]
-        for line in out.strip().splitlines()
+        job_name(line) for line in out.strip().splitlines()
         if "--gpus-per-node=" in line
     ]
 
 
 def jobs_starting_mps(out: str) -> list[str]:
     return [
-        line.split("--job-name=", 1)[1].split(" ", 1)[0]
-        for line in out.strip().splitlines()
+        job_name(line) for line in out.strip().splitlines()
         if "nvidia-cuda-mps-control -d" in line
     ]
 
 
 def jobs_killed_on_invalid_dependency(out: str) -> list[str]:
     return [
-        line.split("--job-name=", 1)[1].split(" ", 1)[0]
-        for line in out.strip().splitlines()
+        job_name(line) for line in out.strip().splitlines()
         if "--kill-on-invalid-dep=yes" in line
     ]
 
@@ -316,25 +314,90 @@ def test_a_job_with_no_account_anywhere_is_refused(tmp_path):
     cfg = slurm.load_config(write_config(tmp_path, '[clusters.a]\nroot = "/scratch"\n'))
 
     with pytest.raises(SystemExit, match="no Slurm account set in"):
-        slurm._sbatch_argv(cfg, {}, wrap="true")
+        slurm._accounts(cfg, {})
+
+
+MALFORMED_ACCOUNTS = ['"def-a"', "[]", '["def-a", "def-a"]', '["def-a", 1]', '[""]']
+
+
+@pytest.mark.parametrize("accounts", MALFORMED_ACCOUNTS)
+def test_a_cluster_with_a_malformed_account_list_is_refused(tmp_path, accounts):
+    config = write_config(tmp_path, f"[clusters.cedar]\naccount = {accounts}\n")
+
+    with pytest.raises(SystemExit, match=r"account in \[clusters.cedar\]"):
+        slurm.load_config(config)
+
+
+@pytest.mark.parametrize("accounts", ["def-a", [], ["def-a", "def-a"]])
+def test_an_experiment_with_a_malformed_account_list_is_refused(
+    tmp_path, accounts
+):
+    cfg = slurm.load_config(
+        write_config(tmp_path, '[clusters.cedar]\naccount = ["def-a"]\n')
+    )
+
+    with pytest.raises(SystemExit, match="account in the experiment's slurm"):
+        slurm._accounts(cfg, {"account": accounts})
 
 
 def test_a_resource_account_overrides_the_cluster_account(tmp_path):
     cfg = slurm.load_config(
-        write_config(tmp_path, '[clusters.cedar]\naccount = "def-default"\n')
+        write_config(tmp_path, '[clusters.cedar]\naccount = ["def-default"]\n')
     )
 
-    argv = slurm._sbatch_argv(cfg, {"account": "def-other"}, wrap="true")
-
-    assert "--account=def-other" in argv
+    assert slurm._accounts(cfg, {"account": ["def-other"]}) == ["def-other"]
 
 
-def test_the_wrapped_command_comes_after_every_flag(tmp_path):
-    cfg = slurm.load_config(
-        write_config(tmp_path, '[clusters.cedar]\naccount = "def-default"\n')
+@pytest.fixture
+def sshare(tmp_path, monkeypatch):
+    def install(body: str) -> slurm.ClusterConfig:
+        bin_dir = tmp_path / "sshare-bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "sshare"
+        fake.write_text(f"#!/bin/sh\n{body}\n")
+        fake.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("EXPERIMENT_LOCAL_MODE", "1")
+        return slurm.load_config(write_config(tmp_path, "[clusters.cedar]\n"))
+
+    return install
+
+
+def fair_shares(*rows: str) -> str:
+    return "printf '" + "\\n".join(["Account|FairShare", *rows]) + "\\n'"
+
+
+def test_the_account_with_the_most_fair_share_is_home(sshare):
+    cfg = sshare(fair_shares("def-a|0.17", "def-b|0.24", "def-c|0.23"))
+
+    assert slurm._home_account(cfg, ["def-a", "def-b", "def-c"]) == "def-b"
+
+
+@pytest.mark.parametrize(
+    "body", ["exit 1", fair_shares("def-a|0.17", "def-b|n/a")]
+)
+def test_without_usable_fair_shares_the_first_account_is_home(
+    sshare, capsys, body
+):
+    cfg = sshare(body)
+
+    home = slurm._home_account(cfg, ["def-a", "def-b"])
+
+    assert home == "def-a"
+    assert "using the first account, def-a" in capsys.readouterr().err
+
+
+def test_an_account_sshare_does_not_list_is_refused(sshare):
+    cfg = sshare(fair_shares("def-a|0.17"))
+
+    with pytest.raises(SystemExit, match=r"no fair share for account\(s\) \['def-b'\]"):
+        slurm._home_account(cfg, ["def-a", "def-b"])
+
+
+def test_the_wrapped_command_comes_after_every_flag():
+    argv = slurm._sbatch_argv(
+        "def-default", {"time": "1:00:00"}, "--job-name=x", wrap="true"
     )
-
-    argv = slurm._sbatch_argv(cfg, {"time": "1:00:00"}, "--job-name=x", wrap="true")
 
     assert argv == [
         "sbatch",
@@ -630,6 +693,23 @@ def test_a_sweep_chains_a_plan_an_array_and_a_merge(cluster, repo, capsys):
     assert job_names(capsys.readouterr().out) == ["plan", "sweep", "merge"]
 
 
+@pytest.mark.parametrize(
+    ("dispatch", "kind"),
+    [(lambda repo: dispatch_sweep(repo, 2), "sweep"), (dispatch_single, "single")],
+)
+def test_the_jobs_that_run_an_experiment_are_named_after_their_dispatch(
+    cluster, repo, capsys, dispatch, kind
+):
+    """Copies of one dispatch's job find each other by that name."""
+    cluster()
+
+    dispatch(repo)
+
+    out, err = capsys.readouterr()
+    runid = err.split("[toy] ", 1)[1].split(" ", 1)[0]
+    assert f"--job-name={kind}-{runid} " in out
+
+
 def test_only_the_plan_job_of_a_fresh_sweep_clears_results(cluster, repo, capsys):
     cluster()
 
@@ -709,17 +789,15 @@ def test_each_sweep_job_waits_for_the_one_before_it(cluster, repo, capsys):
 
     out = capsys.readouterr().out
     assert "afterok:<plan-id>" in out, "the array does not wait for the plan"
-    assert "afterok:<array-id>" in out, "the merge does not wait for the array"
+    assert "afterany:<array-id>" in out, "the merge does not wait for the array"
 
 
-def test_a_failed_sweep_job_cancels_the_jobs_waiting_on_it(cluster, repo, capsys):
+def test_a_failed_plan_cancels_the_array_waiting_on_it(cluster, repo, capsys):
     cluster()
 
     dispatch_sweep(repo, 4)
 
-    assert jobs_killed_on_invalid_dependency(capsys.readouterr().out) == [
-        "sweep", "merge"
-    ]
+    assert jobs_killed_on_invalid_dependency(capsys.readouterr().out) == ["sweep"]
 
 
 def test_only_the_array_job_asks_for_a_gpu(cluster, repo, capsys):
@@ -1234,7 +1312,9 @@ def test_a_cluster_can_keep_checkpoints_elsewhere(cluster, repo, capsys):
     config = repo / slurm.DEFAULT_CONFIG_PATH
     config.write_text(
         config.read_text().replace(
-            'account = "def-a"\n', 'account = "def-a"\ncheckpoints = "/scratch/c"\n', 1
+            'account = ["def-a"]\n',
+            'account = ["def-a"]\ncheckpoints = "/scratch/c"\n',
+            1,
         )
     )
     git(repo, "commit", "-qam", "scratch checkpoints")
@@ -1255,11 +1335,13 @@ def test_a_sweep_without_chk_does_not_checkpoint(cluster, repo, capsys):
     assert "--checkpoint" not in out
 
 
-def test_a_checkpointed_merge_runs_however_its_array_ends(cluster, repo, capsys):
-    """Tasks killed at their time limit fail, and the merge must still run."""
+def test_a_merge_runs_however_its_array_ends(cluster, repo, capsys):
+    """Tasks that failed, or were killed at their time limit, leave the runs
+    other tasks finished to merge.
+    """
     cluster()
 
-    dispatch_checkpointed(repo)
+    dispatch_sweep(repo, 2)
 
     merge = submitted(capsys.readouterr().out)[2]
     assert "--dependency=afterany:<array-id>" in merge
@@ -1297,11 +1379,12 @@ def test_a_chain_resubmits_the_jobs_it_dispatched(cluster, repo, sbatch_calls):
 
     _, array, merge = sbatch_calls()
     assert ["sbatch", *array] == chain.sbatch_argv(
-        spec.sweep,
+        spec.sweeps[0],
+        f"--job-name={spec.name}",
         "--dependency=afterok:100", "--kill-on-invalid-dep=yes", "--array=0-1",
     )
     assert ["sbatch", *merge] == chain.sbatch_argv(
-        spec.merge, "--dependency=afterany:101", "--kill-on-invalid-dep=yes"
+        spec.merge, "--dependency=afterany:101"
     )
 
 
@@ -1536,3 +1619,133 @@ def test_another_experiments_running_jobs_do_not_block_a_dispatch(
     dispatch_components(repo, "--component", "a")
 
     assert job_names(capsys.readouterr().out) == ["plan", "sweep", "merge"]
+
+
+# --- copies of a task under several accounts -----------------------------------------
+
+
+SWEEP_LOG = 'sweep-"${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}".out'
+
+
+def start_copy(rundir: Path, array: str, task: str) -> str:
+    (rundir / "logs").mkdir(parents=True, exist_ok=True)
+    (rundir / "logs" / f"sweep-{array}_{task}.out").write_text("")
+    env = {
+        **os.environ, "SLURM_JOB_NAME": "sweep-toy_x",
+        "SLURM_ARRAY_JOB_ID": array, "SLURM_ARRAY_TASK_ID": task,
+    }
+    script = slurm._claim(str(rundir), SWEEP_LOG) + "echo ran"
+    return subprocess.run(
+        ["sh", "-c", script], env=env, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def test_the_first_copy_of_a_task_runs_it(tmp_path):
+    assert start_copy(tmp_path, "100", "3") == "ran\n"
+
+
+def test_a_later_copy_of_a_task_exits_without_its_log(tmp_path):
+    start_copy(tmp_path, "100", "3")
+
+    ran = start_copy(tmp_path, "101", "3")
+
+    assert ran == ""
+    assert sorted(p.name for p in (tmp_path / "logs").iterdir()) == [
+        "sweep-100_3.out"
+    ]
+
+
+def test_a_copy_of_another_task_still_runs(tmp_path):
+    start_copy(tmp_path, "100", "3")
+
+    assert start_copy(tmp_path, "101", "4") == "ran\n"
+
+
+@pytest.fixture
+def queue(tmp_path, monkeypatch):
+    def install(*queued: str) -> Path:
+        bin_dir = tmp_path / "queue-bin"
+        bin_dir.mkdir()
+        cancelled = tmp_path / "cancelled"
+        listed = " ".join(queued)
+        (bin_dir / "squeue").write_text(f"#!/bin/sh\nprintf '%s\\n' {listed}\n")
+        (bin_dir / "scancel").write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$@" >> {cancelled}\n'
+        )
+        for fake in bin_dir.iterdir():
+            fake.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        return cancelled
+
+    return install
+
+
+def test_the_first_copy_of_a_task_cancels_the_others(tmp_path, queue):
+    cancelled = queue("100_3", "101_3", "102_3", "101_4")
+
+    start_copy(tmp_path / "run", "100", "3")
+
+    assert cancelled.read_text().split() == ["101_3", "102_3"]
+
+
+def test_the_first_copy_of_a_single_job_cancels_the_others(tmp_path, queue):
+    cancelled = queue("555", "556")
+    env = {**os.environ, "SLURM_JOB_NAME": "single-toy_x", "SLURM_JOB_ID": "555"}
+    script = slurm._claim(str(tmp_path), 'single-"$SLURM_JOB_ID".out') + "true"
+
+    subprocess.run(["sh", "-c", script], env=env, check=True)
+
+    assert cancelled.read_text().split() == ["556"]
+
+
+def flag(call: list[str], name: str) -> str:
+    return next(arg.split("=", 1)[1] for arg in call if arg.startswith(f"{name}="))
+
+
+def dispatch_raced_sweep(repo: Path) -> None:
+    slurm.dispatch(
+        experiment=experiment_at(
+            repo / "results", SlurmResources(account=["def-a", "def-b"])
+        ),
+        run_py=repo / "run.py",
+        mode="sweep",
+        argv=["--num-workers", "2"],
+    )
+
+
+def test_a_sweep_submits_its_array_under_every_account(cluster, repo, sbatch_calls):
+    cluster()
+
+    dispatch_raced_sweep(repo)
+
+    _, first, second, _ = sbatch_calls()
+    assert (flag(first, "--account"), flag(second, "--account")) == ("def-a", "def-b")
+    assert flag(first, "--job-name") == flag(second, "--job-name")
+    assert first[-1] == second[-1]
+
+
+def test_a_raced_sweep_merges_once_every_array_ends(cluster, repo, sbatch_calls):
+    cluster()
+
+    dispatch_raced_sweep(repo)
+
+    *_, merge = sbatch_calls()
+    assert flag(merge, "--dependency") == "afterany:101:102"
+
+
+def test_a_single_job_is_submitted_under_every_account(cluster, repo, sbatch_calls):
+    cluster()
+
+    slurm.dispatch(
+        experiment=experiment_at(
+            repo / "results", SlurmResources(account=["def-a", "def-b"])
+        ),
+        run_py=repo / "run.py",
+        mode="single",
+        argv=["--seed", "0"],
+    )
+
+    first, second = sbatch_calls()
+    assert (flag(first, "--account"), flag(second, "--account")) == ("def-a", "def-b")
+    assert flag(first, "--job-name") == flag(second, "--job-name")
+    assert first[-1] == second[-1]
