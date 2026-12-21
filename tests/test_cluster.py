@@ -1663,12 +1663,16 @@ def test_a_copy_of_another_task_still_runs(tmp_path):
 
 @pytest.fixture
 def queue(tmp_path, monkeypatch):
-    def install(*queued: str) -> Path:
+    def install(*queued: str, running: tuple[str, ...] = ()) -> Path:
         bin_dir = tmp_path / "queue-bin"
         bin_dir.mkdir()
         cancelled = tmp_path / "cancelled"
-        listed = " ".join(queued)
-        (bin_dir / "squeue").write_text(f"#!/bin/sh\nprintf '%s\\n' {listed}\n")
+        pending, started = " ".join(queued), " ".join(running)
+        (bin_dir / "squeue").write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' {pending}\n"
+            f'case "$*" in *"-t PENDING"*) ;; *) printf "%s\\n" {started};; esac\n'
+        )
         (bin_dir / "scancel").write_text(
             f'#!/bin/sh\nprintf "%s\\n" "$@" >> {cancelled}\n'
         )
@@ -1686,6 +1690,17 @@ def test_the_first_copy_of_a_task_cancels_the_others(tmp_path, queue):
     start_copy(tmp_path / "run", "100", "3")
 
     assert cancelled.read_text().split() == ["101_3", "102_3"]
+
+
+def test_a_copy_already_started_is_left_to_lose_its_claim(tmp_path, queue):
+    """Cancelled mid-start, it could not remove its log, which would then stand
+    in for the task's.
+    """
+    cancelled = queue("102_3", running=("101_3",))
+
+    start_copy(tmp_path / "run", "100", "3")
+
+    assert cancelled.read_text().split() == ["102_3"]
 
 
 def test_the_first_copy_of_a_single_job_cancels_the_others(tmp_path, queue):
