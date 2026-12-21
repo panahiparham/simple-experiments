@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before
 
 ## [Unreleased]
 
+### Fixed
+
+- A task running parallel slots writes its slots to a file of its own. Tasks
+  with the same index in two dispatches started at once could share the file,
+  so one ran the other's shards and its own were never run.
+
 ## [0.6.1] - 2026-12-21
 
 ### Fixed
