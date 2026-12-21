@@ -985,6 +985,21 @@ def test_slot_parts_are_merged(slotted_run_py, tmp_path):
     assert not (tmp_path / "results" / "toy.parts").exists()
 
 
+def test_slots_leave_another_dispatchs_slot_file_alone(slotted_run_py, tmp_path):
+    """A slot file of a concurrent dispatch's task with the same index is neither
+    read, overwritten nor removed, so both dispatches run their own shards.
+    """
+    parts = tmp_path / "results" / "toy.parts"
+    parts.mkdir(parents=True)
+    other = parts / "slots-0.pickle"
+    other.write_bytes(b"another dispatch's slots")
+
+    invoke(slotted_run_py, "sweep")
+
+    assert "4 run(s), 4 done, 0 pending" in invoke(slotted_run_py, "status")
+    assert other.read_bytes() == b"another dispatch's slots"
+
+
 def test_a_failing_slot_keeps_its_siblings_results(
     slotted_run_py, monkeypatch
 ):

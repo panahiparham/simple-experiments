@@ -11,10 +11,12 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import math
+import os
 import pickle
 import signal
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from types import FrameType
@@ -376,11 +378,16 @@ def _run_slots(
     Each slot is handed a one-slot phase, so it runs its shards in turn like any
     worker and writes a part of its own.
     """
-    path = _parts_dir(experiment) / f"slots-{part}.pickle"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(
-        pickle.dumps([[Phase(phase.component, (slot,))] for slot in phase.slots])
+    directory = _parts_dir(experiment)
+    directory.mkdir(parents=True, exist_ok=True)
+    # Tasks of concurrent dispatches share a part name, so the slot file needs
+    # a name of its own or one task could hand another its shards.
+    handle, name = tempfile.mkstemp(
+        dir=directory, prefix=f"slots-{part}-", suffix=".pickle"
     )
+    path = Path(name)
+    with os.fdopen(handle, "wb") as file:
+        pickle.dump([[Phase(phase.component, (slot,))] for slot in phase.slots], file)
     try:
         parts = [f"{part}-{index}" for index in range(len(phase.slots))]
         _run_workers(path, parts, job_end)
